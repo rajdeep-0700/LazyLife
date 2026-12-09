@@ -1,0 +1,685 @@
+interface Env {
+  DB: D1Database;
+  ASSETS: Fetcher;
+  APP_NAME: string;
+  TIMEZONE: string;
+  APP_URL?: string;
+  NTFY_TOPIC?: string;
+  NTFY_TOKEN?: string;
+  HEALTHCHECK_URL?: string;
+  GOOGLE_CLIENT_ID?: string;
+  GOOGLE_CLIENT_SECRET?: string;
+  ALLOWED_EMAIL?: string;
+  SESSION_SECRET?: string;
+}
+
+type Session = {
+  email: string;
+  exp: number;
+};
+
+type GoogleTokens = {
+  access_token?: string;
+  refresh_token?: string;
+  expires_in?: number;
+  scope?: string;
+  error?: string;
+  error_description?: string;
+};
+
+type GoogleUser = {
+  email?: string;
+  verified_email?: boolean;
+};
+
+const VERSION = '0.1.0';
+
+const JOBS: Record<string, string> = {
+  '*/10 * * * *': 'gmail',
+  '*/30 * * * *': 'classroom',
+  '30 2 * * *': 'digest',
+};
+
+const SESSION_COOKIE = 'll_session';
+const STATE_COOKIE = 'll_state';
+const SESSION_TTL = 60 * 60 * 24 * 30;
+
+const SCOPES = [
+  'openid',
+  'https://www.googleapis.com/auth/userinfo.email',
+  'https://www.googleapis.com/auth/gmail.readonly',
+  'https://www.googleapis.com/auth/classroom.courses.readonly',
+  'https://www.googleapis.com/auth/classroom.coursework.me.readonly',
+  'https://www.googleapis.com/auth/classroom.announcements.readonly',
+  'https://www.googleapis.com/auth/classroom.student-submissions.me.readonly',
+];
+
+const SECURITY_HEADERS: Record<string, string> = {
+  'x-content-type-options': 'nosniff',
+  'referrer-policy': 'no-referrer',
+  'x-frame-options': 'DENY',
+  'x-robots-tag': 'noindex, nofollow',
+  'strict-transport-security': 'max-age=31536000',
+  'permissions-policy': 'geolocation=(), camera=(), microphone=()',
+};
+
+const CSP = [
+  "default-src 'self'",
+  "script-src 'self'",
+  "style-src 'self' 'unsafe-inline'",
+  "img-src 'self' data:",
+  "font-src 'self'",
+  "connect-src 'self'",
+  "manifest-src 'self'",
+  "worker-src 'self'",
+  "base-uri 'none'",
+  "form-action 'self'",
+  "frame-ancestors 'none'",
+].join('; ');
+
+function json(body: unknown, status = 200, extra: Record<string, string> = {}): Response {
+  return new Response(JSON.stringify(body, null, 2), {
+    status,
+    headers: {
+      ...SECURITY_HEADERS,
+      ...extra,
+      'content-type': 'application/json; charset=utf-8',
+      'cache-control': 'no-store',
+    },
+  });
+}
+
+function html(body: string, status = 200): Response {
+  return new Response(body, {
+    status,
+    headers: {
+      ...SECURITY_HEADERS,
+      'content-type': 'text/html; charset=utf-8',
+      'cache-control': 'no-store',
+      'content-security-policy': CSP,
+    },
+  });
+}
+
+function escapeHtml(value: string): string {
+  return value.replace(/[&<>"']/g, (char) => {
+    switch (char) {
+      case '&':
+        return '&amp;';
+      case '<':
+        return '&lt;';
+      case '>':
+        return '&gt;';
+      case '"':
+        return '&quot;';
+      default:
+        return '&#39;';
+    }
+  });
+}
+
+function b64url(bytes: Uint8Array): string {
+  let binary = '';
+  for (const byte of bytes) binary += String.fromCharCode(byte);
+  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+function b64urlDecode(value: string): Uint8Array {
+  const padded = value.replace(/-/g, '+').replace(/_/g, '/');
+  const binary = atob(padded + '='.repeat((4 - (padded.length % 4)) % 4));
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+  return bytes;
+}
+
+function randomToken(bytes = 32): string {
+  return b64url(crypto.getRandomValues(new Uint8Array(bytes)));
+}
+
+async function hmac(secret: string, value: string): Promise<string> {
+  const key = await crypto.subtle.importKey(
+    'raw',
+    new TextEncoder().encode(secret),
+    { name: 'HMAC', hash: 'SHA-256' },
+    false,
+    ['sign']
+  );
+  const signature = await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(value));
+  return b64url(new Uint8Array(signature));
+}
+
+function timingSafeEqual(a: string, b: string): boolean {
+  if (a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return diff === 0;
+}
+
+function parseCookies(header: string | null): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (!header) return out;
+  for (const part of header.split(';')) {
+    const index = part.indexOf('=');
+    if (index === -1) continue;
+    const key = part.slice(0, index).trim();
+    if (!key) continue;
+    try {
+      out[key] = decodeURIComponent(part.slice(index + 1).trim());
+    } catch {
+      out[key] = part.slice(index + 1).trim();
+    }
+  }
+  return out;
+}
+
+function cookie(
+  name: string,
+  value: string,
+  opts: { maxAge?: number; path?: string; secure?: boolean } = {}
+): string {
+  const parts = [`${name}=${value}`, `Path=${opts.path ?? '/'}`, 'HttpOnly', 'SameSite=Lax'];
+  if (opts.maxAge !== undefined) parts.push(`Max-Age=${opts.maxAge}`);
+  if (opts.secure) parts.push('Secure');
+  return parts.join('; ');
+}
+
+function isSecure(request: Request): boolean {
+  return new URL(request.url).protocol === 'https:';
+}
+
+async function createSessionCookie(env: Env, email: string, secure: boolean): Promise<string> {
+  const session: Session = { email, exp: Math.floor(Date.now() / 1000) + SESSION_TTL };
+  const payload = b64url(new TextEncoder().encode(JSON.stringify(session)));
+  const signature = await hmac(env.SESSION_SECRET ?? '', payload);
+  return cookie(SESSION_COOKIE, `${payload}.${signature}`, {
+    maxAge: SESSION_TTL,
+    secure,
+  });
+}
+
+async function readSession(request: Request, env: Env): Promise<Session | null> {
+  if (!env.SESSION_SECRET) return null;
+  const raw = parseCookies(request.headers.get('cookie'))[SESSION_COOKIE];
+  if (!raw) return null;
+
+  const split = raw.indexOf('.');
+  if (split === -1) return null;
+
+  const payload = raw.slice(0, split);
+  const signature = raw.slice(split + 1);
+  const expected = await hmac(env.SESSION_SECRET, payload);
+  if (!timingSafeEqual(signature, expected)) return null;
+
+  try {
+    const session = JSON.parse(new TextDecoder().decode(b64urlDecode(payload))) as Session;
+    if (!session.email || !Number.isFinite(session.exp)) return null;
+    if (session.exp <= Math.floor(Date.now() / 1000)) return null;
+    return session;
+  } catch {
+    return null;
+  }
+}
+
+function redirect(location: string, extra: Record<string, string> = {}): Response {
+  return new Response(null, {
+    status: 302,
+    headers: { ...SECURITY_HEADERS, ...extra, location },
+  });
+}
+
+function callbackUrl(request: Request): string {
+  return new URL('/auth/callback', request.url).toString();
+}
+
+function authReady(env: Env): boolean {
+  return Boolean(env.GOOGLE_CLIENT_ID && env.GOOGLE_CLIENT_SECRET && env.ALLOWED_EMAIL && env.SESSION_SECRET);
+}
+
+function loginPage(env: Env, error?: string): Response {
+  if (!authReady(env)) {
+    const missing = [
+      !env.GOOGLE_CLIENT_ID && 'GOOGLE_CLIENT_ID',
+      !env.GOOGLE_CLIENT_SECRET && 'GOOGLE_CLIENT_SECRET',
+      !env.ALLOWED_EMAIL && 'ALLOWED_EMAIL',
+      !env.SESSION_SECRET && 'SESSION_SECRET',
+    ]
+      .filter(Boolean)
+      .join(', ');
+
+    return html(
+      `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Setup needed · LazyLife</title>
+<style>
+  :root { color-scheme: light dark; }
+  body { margin: 0; min-height: 100dvh; display: grid; place-items: center; padding: 24px;
+    background: #f6f5f1; color: #1c1f1d;
+    font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  .card { width: 100%; max-width: 420px; background: #fff; border: 1px solid #e3e1d9;
+    border-radius: 18px; padding: 26px; box-shadow: 0 8px 24px -16px rgb(28 31 29 / 0.28); }
+  h1 { font-size: 23px; letter-spacing: -0.02em; margin: 0 0 8px; }
+  p { color: #4d5550; line-height: 1.55; margin: 0; }
+  code { background: #f1f0ea; padding: 2px 6px; border-radius: 6px; font-size: 13px; }
+</style>
+</head>
+<body>
+  <div class="card">
+    <h1>Setup is incomplete</h1>
+    <p>Missing Worker secrets: <code>${escapeHtml(missing || 'unknown')}</code>. Add them with
+    <code>wrangler secret put</code>, then reload.</p>
+  </div>
+</body>
+</html>`,
+      500
+    );
+  }
+
+  return html(
+    `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Sign in · LazyLife</title>
+<meta name="theme-color" content="#0f6b5c">
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg: #f6f5f1; --surface: #fff; --ink: #1c1f1d; --ink-2: #4d5550; --ink-3: #7b847e;
+    --line: #e3e1d9; --accent: #0f6b5c; --accent-ink: #fff; --danger: #a33a2b;
+    --danger-soft: #f8e7e3;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #121513; --surface: #1b1f1c; --ink: #eef0ec; --ink-2: #b6bdb7;
+      --ink-3: #8a938c; --line: #2c322d; --accent: #5fc0aa; --accent-ink: #08201a;
+      --danger: #f0917f; --danger-soft: #35211d; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; min-height: 100dvh; display: flex; align-items: center; justify-content: center;
+    padding: 24px; background: var(--bg); color: var(--ink);
+    font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    -webkit-font-smoothing: antialiased; }
+  .wrap { width: 100%; max-width: 400px; }
+  .brand { display: flex; align-items: center; gap: 10px; margin-bottom: 18px; padding-left: 2px; }
+  .mark { display: grid; place-items: center; width: 30px; height: 30px; border-radius: 9px;
+    background: var(--accent); color: var(--accent-ink); font-size: 12px; font-weight: 700; }
+  .name { font-size: 17px; font-weight: 650; letter-spacing: -0.01em; }
+  .card { background: var(--surface); border: 1px solid var(--line); border-radius: 18px;
+    padding: 26px 22px; box-shadow: 0 8px 24px -16px rgb(28 31 29 / 0.28); }
+  h1 { font-size: 27px; font-weight: 680; letter-spacing: -0.025em; margin: 0 0 6px; }
+  .lede { color: var(--ink-2); font-size: 15px; line-height: 1.5; margin: 0 0 20px; }
+  .btn { display: flex; align-items: center; justify-content: center; min-height: 48px;
+    border-radius: 13px; background: var(--accent); color: var(--accent-ink);
+    font-size: 15px; font-weight: 620; text-decoration: none; }
+  .btn:active { transform: scale(0.99); }
+  .hint { color: var(--ink-3); font-size: 12.5px; line-height: 1.5; margin: 14px 0 0; text-align: center; }
+  .error { background: var(--danger-soft); color: var(--danger); border-radius: 12px;
+    padding: 11px 13px; font-size: 13.5px; line-height: 1.45; margin: 0 0 16px; }
+  .foot { color: var(--ink-3); font-size: 12px; text-align: center; margin: 16px 0 0; }
+</style>
+</head>
+<body>
+  <main class="wrap">
+    <div class="brand"><span class="mark">LL</span><span class="name">LazyLife</span></div>
+    <div class="card">
+      <h1>Sign in</h1>
+      <p class="lede">Use your JIIT Google account. This also connects Gmail and Classroom.</p>
+      ${error ? `<p class="error">${escapeHtml(error)}</p>` : ''}
+      <a class="btn" href="/auth/login">Continue with Google</a>
+      <p class="hint">Only ${escapeHtml(env.ALLOWED_EMAIL ?? '')} can open this app.</p>
+    </div>
+    <p class="foot">One person's app. No accounts, no sharing, no analytics.</p>
+  </main>
+</body>
+</html>`
+  );
+}
+
+async function authLogin(request: Request, env: Env): Promise<Response> {
+  if (!authReady(env)) return loginPage(env);
+
+  const state = randomToken(24);
+  const url = new URL('https://accounts.google.com/o/oauth2/v2/auth');
+  url.searchParams.set('client_id', env.GOOGLE_CLIENT_ID ?? '');
+  url.searchParams.set('redirect_uri', callbackUrl(request));
+  url.searchParams.set('response_type', 'code');
+  url.searchParams.set('scope', SCOPES.join(' '));
+  url.searchParams.set('access_type', 'offline');
+  url.searchParams.set('include_granted_scopes', 'true');
+  url.searchParams.set('state', state);
+
+  try {
+    const existing = await env.DB.prepare(
+      'SELECT refresh_token FROM oauth WHERE provider = ?'
+    )
+      .bind('google')
+      .first<{ refresh_token: string | null }>();
+    if (!existing?.refresh_token) url.searchParams.set('prompt', 'consent');
+  } catch {
+    url.searchParams.set('prompt', 'consent');
+  }
+
+  return redirect(url.toString(), {
+    'set-cookie': cookie(STATE_COOKIE, state, {
+      maxAge: 600,
+      path: '/auth',
+      secure: isSecure(request),
+    }),
+  });
+}
+
+async function authCallback(request: Request, env: Env): Promise<Response> {
+  if (!authReady(env)) return loginPage(env);
+
+  const url = new URL(request.url);
+  const oauthError = url.searchParams.get('error');
+  if (oauthError) return loginPage(env, `Google returned: ${oauthError}`);
+
+  const code = url.searchParams.get('code');
+  const state = url.searchParams.get('state');
+  const expected = parseCookies(request.headers.get('cookie'))[STATE_COOKIE];
+
+  if (!code || !state || !expected || !timingSafeEqual(state, expected)) {
+    return loginPage(env, 'That sign-in link expired or was invalid. Try again.');
+  }
+
+  const tokenResponse = await fetch('https://oauth2.googleapis.com/token', {
+    method: 'POST',
+    headers: { 'content-type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({
+      code,
+      client_id: env.GOOGLE_CLIENT_ID ?? '',
+      client_secret: env.GOOGLE_CLIENT_SECRET ?? '',
+      redirect_uri: callbackUrl(request),
+      grant_type: 'authorization_code',
+    }),
+  });
+
+  const tokens = (await tokenResponse.json()) as GoogleTokens;
+  if (!tokenResponse.ok || !tokens.access_token) {
+    return loginPage(
+      env,
+      tokens.error_description ?? tokens.error ?? 'Google did not return an access token.'
+    );
+  }
+
+  const userResponse = await fetch('https://www.googleapis.com/oauth2/v2/userinfo', {
+    headers: { authorization: `Bearer ${tokens.access_token}` },
+  });
+  const user = (await userResponse.json()) as GoogleUser;
+
+  if (!userResponse.ok || !user.email) {
+    return loginPage(env, 'Could not read the Google profile. Try again.');
+  }
+  if (!user.verified_email) {
+    return loginPage(env, 'Google has not verified that email address.');
+  }
+  if (user.email.toLowerCase() !== (env.ALLOWED_EMAIL ?? '').toLowerCase()) {
+    return loginPage(env, 'That Google account is not allowed.');
+  }
+
+  try {
+    await env.DB.prepare(
+      `INSERT INTO oauth (provider, email, refresh_token, scope, updated_at)
+       VALUES ('google', ?, ?, ?, ?)
+       ON CONFLICT(provider) DO UPDATE SET
+         email = excluded.email,
+         refresh_token = COALESCE(excluded.refresh_token, oauth.refresh_token),
+         scope = excluded.scope,
+         updated_at = excluded.updated_at`
+    )
+      .bind(user.email, tokens.refresh_token ?? null, tokens.scope ?? null, Date.now())
+      .run();
+  } catch {
+    return loginPage(env, 'Signed in, but the database write failed. Try again.');
+  }
+
+  const secure = isSecure(request);
+  const sessionCookie = await createSessionCookie(env, user.email, secure);
+  const clearState = cookie(STATE_COOKIE, '', { maxAge: 0, path: '/auth', secure });
+
+  const headers = new Headers({ ...SECURITY_HEADERS, location: '/' });
+  headers.append('set-cookie', sessionCookie);
+  headers.append('set-cookie', clearState);
+  return new Response(null, { status: 302, headers });
+}
+
+function authLogout(request: Request): Response {
+  const secure = isSecure(request);
+  return redirect('/login', {
+    'set-cookie': cookie(SESSION_COOKIE, '', { maxAge: 0, secure }),
+  });
+}
+
+async function handleAuth(request: Request, env: Env): Promise<Response> {
+  if (request.method !== 'GET') {
+    return json({ error: 'method_not_allowed' }, 405, { allow: 'GET' });
+  }
+
+  switch (new URL(request.url).pathname) {
+    case '/auth/login':
+      return authLogin(request, env);
+    case '/auth/callback':
+      return authCallback(request, env);
+    case '/auth/logout':
+      return authLogout(request);
+    default:
+      return json({ error: 'not_found' }, 404);
+  }
+}
+
+async function health(env: Env): Promise<Response> {
+  let dbOk = false;
+  let dbError: string | null = null;
+
+  try {
+    const row = await env.DB.prepare('SELECT 1 AS ok').first<{ ok: number }>();
+    dbOk = row?.ok === 1;
+  } catch (error) {
+    dbError = error instanceof Error ? error.message : String(error);
+  }
+
+  return json(
+    {
+      ok: dbOk,
+      service: 'lazylife',
+      version: VERSION,
+      time: new Date().toISOString(),
+      checks: { db: dbOk ? 'ok' : 'error' },
+      config: {
+        auth: authReady(env),
+        ntfy: Boolean(env.NTFY_TOPIC),
+        ntfyAuth: Boolean(env.NTFY_TOKEN),
+        appUrl: Boolean(env.APP_URL),
+        heartbeat: Boolean(env.HEALTHCHECK_URL),
+      },
+      ...(dbError ? { error: dbError.slice(0, 200) } : {}),
+    },
+    dbOk ? 200 : 503
+  );
+}
+
+async function publishNtfy(
+  env: Env,
+  message: { title: string; body: string; priority?: number; tags?: string; click?: string }
+): Promise<Response> {
+  if (!env.NTFY_TOPIC) throw new Error('NTFY_TOPIC is not configured');
+
+  const headers: Record<string, string> = {
+    Title: message.title,
+    Priority: String(message.priority ?? 3),
+    Tags: message.tags ?? 'test_tube',
+  };
+  if (message.click) headers.Click = message.click;
+  if (env.NTFY_TOKEN) headers.Authorization = `Bearer ${env.NTFY_TOKEN}`;
+
+  return fetch(`https://ntfy.sh/${encodeURIComponent(env.NTFY_TOPIC)}`, {
+    method: 'POST',
+    headers,
+    body: message.body,
+  });
+}
+
+async function ntfyTest(request: Request, env: Env): Promise<Response> {
+  if (!env.NTFY_TOPIC) {
+    return json({ ok: false, error: 'NTFY_TOPIC is not configured' }, 400);
+  }
+
+  const appUrl = env.APP_URL || new URL(request.url).origin;
+  const response = await publishNtfy(env, {
+    title: 'LazyLife test alert',
+    body: 'If this reached your phone, alerts are wired correctly.',
+    priority: 5,
+    tags: 'test_tube',
+    click: appUrl,
+  });
+
+  const text = await response.text();
+  return json(
+    { ok: response.ok, status: response.status, ntfy: text.slice(0, 200) },
+    response.ok ? 200 : 502
+  );
+}
+
+async function handleApi(request: Request, env: Env, session: Session): Promise<Response> {
+  const path = new URL(request.url).pathname;
+
+  if (path === '/api/session') {
+    if (request.method !== 'GET') {
+      return json({ error: 'method_not_allowed' }, 405, { allow: 'GET' });
+    }
+    return json({ ok: true, email: session.email });
+  }
+
+  if (path === '/api/ntfy-test') {
+    if (request.method !== 'POST') {
+      return json({ error: 'method_not_allowed' }, 405, { allow: 'POST' });
+    }
+    return ntfyTest(request, env);
+  }
+
+  return json({ error: 'not_found' }, 404);
+}
+
+function isPublicAsset(path: string): boolean {
+  return (
+    path.startsWith('/assets/') ||
+    path.startsWith('/icons/') ||
+    path === '/manifest.webmanifest' ||
+    path === '/sw.js' ||
+    path === '/favicon.ico'
+  );
+}
+
+async function serveAssets(request: Request, env: Env): Promise<Response> {
+  let asset: Response;
+  try {
+    asset = await env.ASSETS.fetch(request);
+  } catch {
+    return new Response(
+      '<!doctype html><meta name="viewport" content="width=device-width"><h1>UI build missing</h1><p>Run <code>npm run build</code>, then reload.</p>',
+      { status: 503, headers: { ...SECURITY_HEADERS, 'content-type': 'text/html; charset=utf-8' } }
+    );
+  }
+
+  const headers = new Headers(asset.headers);
+  for (const [key, value] of Object.entries(SECURITY_HEADERS)) headers.set(key, value);
+
+  const path = new URL(request.url).pathname;
+  const type = headers.get('content-type') ?? '';
+
+  if (type.includes('text/html')) {
+    headers.set('content-security-policy', CSP);
+    headers.set('cache-control', 'no-cache');
+  } else if (path.startsWith('/assets/')) {
+    headers.set('cache-control', 'public, max-age=31536000, immutable');
+  } else if (path.startsWith('/icons/')) {
+    headers.set('cache-control', 'public, max-age=604800');
+  } else if (path === '/sw.js') {
+    headers.set('cache-control', 'no-cache');
+  }
+
+  return new Response(asset.body, {
+    status: asset.status,
+    statusText: asset.statusText,
+    headers,
+  });
+}
+
+export default {
+  async fetch(request, env, _ctx): Promise<Response> {
+    const path = new URL(request.url).pathname;
+
+    if (path === '/login') {
+      const session = await readSession(request, env);
+      return session ? redirect('/') : loginPage(env);
+    }
+
+    if (path.startsWith('/auth/')) {
+      return handleAuth(request, env);
+    }
+
+    if (path.startsWith('/hook/')) {
+      return json({ error: 'not_implemented' }, 501);
+    }
+
+    if (path === '/api/health') {
+      if (request.method !== 'GET') {
+        return json({ error: 'method_not_allowed' }, 405, { allow: 'GET' });
+      }
+      return health(env);
+    }
+
+    if (path.startsWith('/api/')) {
+      const session = await readSession(request, env);
+      if (!session) return json({ error: 'unauthorized' }, 401);
+      return handleApi(request, env, session);
+    }
+
+    if (isPublicAsset(path)) {
+      return serveAssets(request, env);
+    }
+
+    const session = await readSession(request, env);
+    if (!session) return redirect('/login');
+
+    return serveAssets(request, env);
+  },
+
+  async scheduled(controller, env, _ctx): Promise<void> {
+    const job = JOBS[controller.cron] ?? 'unknown';
+    const now = Date.now();
+    console.log(JSON.stringify({ event: 'cron', job, cron: controller.cron, at: new Date(now).toISOString() }));
+
+    try {
+      await env.DB.prepare(
+        `INSERT INTO sync_state (job, last_run_at, status)
+         VALUES (?, ?, 'stub')
+         ON CONFLICT(job) DO UPDATE SET
+           last_run_at = excluded.last_run_at,
+           status = excluded.status`
+      )
+        .bind(job, now)
+        .run();
+    } catch (error) {
+      console.log(
+        JSON.stringify({
+          event: 'cron-db-error',
+          job,
+          error: error instanceof Error ? error.message : String(error),
+        })
+      );
+    }
+
+    if (env.HEALTHCHECK_URL) {
+      try {
+        await fetch(env.HEALTHCHECK_URL, { method: 'GET' });
+      } catch {
+        // Heartbeat failures must never break a job.
+      }
+    }
+  },
+} satisfies ExportedHandler<Env>;
