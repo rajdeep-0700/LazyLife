@@ -54,6 +54,8 @@ The Google client stays in **Testing** mode, so Google expires its refresh token
 The Worker detects `invalid_grant`, the Mail screen shows a Reconnect banner, and
 `/auth/login?reconnect=1` forces a fresh consent and refresh token. Weekly reconnection is the
 accepted trade-off; publishing with restricted Gmail scopes would require a security assessment.
+The login flow also forces consent when the stored grant is missing any scope the Worker asks
+for, so scopes added in a later phase are picked up by the same Reconnect action.
 
 Add both redirect URIs to the Google OAuth client (Web application):
 
@@ -64,6 +66,7 @@ Add both redirect URIs to the Google OAuth client (Web application):
 
 ```sh
 npm run typecheck
+npm run test
 npm run build
 curl http://127.0.0.1:8787/api/health
 curl -i http://127.0.0.1:8787/          # 302 to /login when signed out
@@ -93,7 +96,7 @@ The `cron` query parameter matters: without it the job is recorded as `unknown`.
 | Cron          | Job       | Purpose                                  |
 | ------------- | --------- | ---------------------------------------- |
 | `*/10 * * * *` | `gmail`   | Poll Gmail, classify, alert on high stakes |
-| `*/30 * * * *` | `classroom` | Poll Classroom coursework              |
+| `*/30 * * * *` | `classroom` | Poll Classroom coursework, alert on deadlines |
 | `30 2 * * *`  | `digest`  | 08:00 IST daily digest                   |
 
 The Worker runs on UTC; `30 2 * * *` is 08:00 Asia/Kolkata.
@@ -114,7 +117,7 @@ The Worker runs on UTC; `30 2 * * *` is 08:00 Asia/Kolkata.
 
 ## Phase 2 status
 
-- [x] Gmail poll in the `*/10` cron: 14-day first backfill, 25 messages per run, cursor continues next run
+- [x] Gmail poll in the `*/10` cron: 14-day first backfill, 10 messages per run (free-plan subrequest headroom), cursor continues next run
 - [x] Rules classifier (`src/classify/rules.ts`): registrar/dean/exam/accounts/HOD senders and high-stakes keywords
 - [x] False-positive guards: sender rules only apply to JIIT domains, so `no-reply@accounts.google.com` is not urgent
 - [x] Priority-5 ntfy alert per urgent mail, deduped by `gmail:<id>`, retried if delivery fails
@@ -124,3 +127,16 @@ The Worker runs on UTC; `30 2 * * *` is 08:00 Asia/Kolkata.
 - [ ] Classroom assignments (Phase 3)
 - [ ] Attendance and exams (Phase 4)
 - [ ] Daily digest (Phase 5)
+
+## Phase 3 status
+
+- [x] Classroom API client: active courses, published coursework, submission states
+- [x] `courses` and `assignments` upsert with `source='api'`; date-only due dates become 23:59 IST
+- [x] `*/30` classroom cron with partial-failure status and `invalid_grant` reconnect detection
+- [x] `GET /api/assignments`, `POST /api/sync/classroom`
+- [x] Priority-4 alerts for new exam/test/quiz/viva/important coursework and work due within 48h
+- [x] Classroom screen grouped by course, overdue in red, submission state, undated items collapsed
+- [x] Today next-7-days deadlines and Settings Classroom sync status
+- [x] Unit tests for due-time conversion and alert selection (`npm test`)
+- [ ] Gmail notification fallback (Path B)
+- [ ] Production classroom cron CPU measurement

@@ -1,6 +1,7 @@
 import { classifyMail, parseAddress, parseName } from '../classify/rules';
+import { deliverAlert } from './alerts';
 import { getGoogleAccessToken } from './google';
-import { appUrl, publishNtfy } from './notify';
+import { appUrl } from './notify';
 import type { Env } from './types';
 
 type GmailMessage = {
@@ -24,7 +25,9 @@ export type GmailRunResult = {
 };
 
 const PAGE_SIZE = 500;
-const MAX_PER_RUN = 25;
+// Keep the worst case inside the free plan's 50-subrequest ceiling:
+// token + list + existing-id selects + fetches + alert publishes.
+const MAX_PER_RUN = 10;
 const MAX_LOOKBACK_MS = 14 * 24 * 60 * 60 * 1000;
 const OVERLAP_MS = 60 * 60 * 1000;
 const ALERT_MAX_AGE_MS = 24 * 60 * 60 * 1000;
@@ -128,29 +131,17 @@ async function sendAlert(
   alert: { dedupe: string; title: string; link: string },
   now: number
 ): Promise<boolean> {
-  try {
-    const response = await publishNtfy(env, {
+  return deliverAlert(
+    env,
+    {
+      dedupe: alert.dedupe,
       title: alert.title,
-      body: 'Tap to open LazyLife.',
       priority: 5,
       tags: 'warning',
-      ...(alert.link ? { click: alert.link } : {}),
-    });
-    const error = response.ok ? null : (await response.text()).slice(0, 200);
-    await env.DB.prepare(
-      'UPDATE alerts SET sent_at = ?, error = ? WHERE dedupe_key = ?'
-    )
-      .bind(response.ok ? now : null, error, alert.dedupe)
-      .run();
-    return response.ok;
-  } catch (error) {
-    await env.DB.prepare(
-      'UPDATE alerts SET error = ? WHERE dedupe_key = ?'
-    )
-      .bind(error instanceof Error ? error.message.slice(0, 200) : 'publish failed', alert.dedupe)
-      .run();
-    return false;
-  }
+      link: alert.link,
+    },
+    now
+  );
 }
 
 /** Retry priority-5 alerts that were stored but never delivered. */

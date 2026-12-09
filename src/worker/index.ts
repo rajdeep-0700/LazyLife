@@ -1,8 +1,9 @@
+import { runClassroomJob } from './classroom';
 import { runGmailJob } from './gmail';
 import { appUrl, publishNtfy } from './notify';
 import type { Env, GoogleTokens, GoogleUser, Session } from './types';
 
-const VERSION = '0.2.0';
+const VERSION = '0.3.0';
 
 const JOBS: Record<string, string> = {
   '*/10 * * * *': 'gmail',
@@ -326,11 +327,21 @@ async function authLogin(request: Request, env: Env): Promise<Response> {
   } else {
     try {
       const existing = await env.DB.prepare(
-        'SELECT refresh_token, last_error FROM oauth WHERE provider = ?'
+        'SELECT refresh_token, last_error, scope FROM oauth WHERE provider = ?'
       )
         .bind('google')
-        .first<{ refresh_token: string | null; last_error: string | null }>();
-      if (!existing?.refresh_token || existing.last_error?.startsWith('invalid_grant')) {
+        .first<{
+          refresh_token: string | null;
+          last_error: string | null;
+          scope: string | null;
+        }>();
+      const granted = new Set((existing?.scope ?? '').split(/\s+/).filter(Boolean));
+      const missingScope = SCOPES.some((scope) => !granted.has(scope));
+      if (
+        !existing?.refresh_token ||
+        existing.last_error?.startsWith('invalid_grant') ||
+        missingScope
+      ) {
         url.searchParams.set('prompt', 'consent');
       }
     } catch {
@@ -586,6 +597,60 @@ async function handleApi(request: Request, env: Env, session: Session): Promise<
     return json({ ok: true, items: rows.results ?? [] });
   }
 
+  if (path === '/api/assignments') {
+    if (request.method !== 'GET') {
+      return json({ error: 'method_not_allowed' }, 405, { allow: 'GET' });
+    }
+
+    const cutoff = Date.now() - 30 * 24 * 60 * 60 * 1000;
+    const rows = await env.DB.prepare(
+      `SELECT id, external_id, course_id, course_name, title, due_at, state, link, source, fetched_at
+       FROM assignments
+       WHERE due_at IS NULL OR due_at >= ?
+       ORDER BY (due_at IS NULL), due_at ASC, title ASC
+       LIMIT 300`
+    )
+      .bind(cutoff)
+      .all();
+
+    const sync = await env.DB.prepare(
+      'SELECT status, last_run_at, last_success_at, error FROM sync_state WHERE job = ?'
+    )
+      .bind('classroom')
+      .first<{
+        status: string;
+        last_run_at: number | null;
+        last_success_at: number | null;
+        error: string | null;
+      }>();
+
+    const oauth = await env.DB.prepare(
+      'SELECT last_error FROM oauth WHERE provider = ?'
+    )
+      .bind('google')
+      .first<{ last_error: string | null }>();
+
+    const reconnect =
+      sync?.status === 'reconnect' || Boolean(oauth?.last_error?.startsWith('invalid_grant'));
+
+    return json({ ok: true, items: rows.results ?? [], sync: sync ?? null, reconnect });
+  }
+
+  if (path === '/api/sync/classroom') {
+    if (request.method !== 'POST') {
+      return json({ error: 'method_not_allowed' }, 405, { allow: 'POST' });
+    }
+
+    const result = await runClassroomJob(env);
+    const status =
+      result.status === 'ok' || result.status === 'partial'
+        ? 200
+        : result.status === 'error'
+          ? 502
+          : 409;
+    return json({ ok: status < 400, ...result }, status);
+  }
+
   if (path === '/api/sync/gmail') {
     if (request.method !== 'POST') {
       return json({ error: 'method_not_allowed' }, 405, { allow: 'POST' });
@@ -698,6 +763,9 @@ export default {
       if (job === 'gmail') {
         const result = await runGmailJob(env, now);
         console.log(JSON.stringify({ event: 'gmail-run', ...result }));
+      } else if (job === 'classroom') {
+        const result = await runClassroomJob(env, now);
+        console.log(JSON.stringify({ event: 'classroom-run', ...result }));
       } else {
         await env.DB.prepare(
           `INSERT INTO sync_state (job, last_run_at, status)

@@ -42,6 +42,27 @@ type MailData = {
   reconnect: boolean;
 };
 
+type AssignmentItem = {
+  id: string;
+  external_id: string;
+  course_id: string | null;
+  course_name: string | null;
+  title: string;
+  due_at: number | null;
+  state: string | null;
+  link: string | null;
+  source: 'api' | 'gmail';
+  fetched_at: number;
+};
+
+type AssignmentData = {
+  loading: boolean;
+  error: string | null;
+  items: AssignmentItem[];
+  sync: MailSync | null;
+  reconnect: boolean;
+};
+
 type IconName =
   | 'home'
   | 'mail'
@@ -101,6 +122,74 @@ function senderLabel(item: MailItem): string {
 
 function isHighStakes(item: MailItem): boolean {
   return item.is_urgent === 1 || item.category === 'urgent';
+}
+
+const IST = 'Asia/Kolkata';
+const dayFormat = new Intl.DateTimeFormat('en-IN', {
+  timeZone: IST,
+  day: 'numeric',
+  month: 'short',
+});
+const dueFormat = new Intl.DateTimeFormat('en-IN', {
+  timeZone: IST,
+  day: 'numeric',
+  month: 'short',
+  hour: 'numeric',
+  minute: '2-digit',
+  hour12: true,
+});
+
+function isDone(state: string | null): boolean {
+  return state === 'TURNED_IN' || state === 'RETURNED';
+}
+
+function dueMeta(
+  dueAt: number | null,
+  done = false
+): { text: string; tone: 'danger' | 'warn' | 'muted' } {
+  if (dueAt === null) return { text: 'No due date', tone: 'muted' };
+  const diff = dueAt - Date.now();
+  if (diff < 0) {
+    if (done) return { text: `Was due ${dayFormat.format(dueAt)}`, tone: 'muted' };
+    return { text: `Overdue · ${dayFormat.format(dueAt)}`, tone: 'danger' };
+  }
+  if (diff < 60 * 60 * 1000) {
+    return { text: `Due in ${Math.max(1, Math.ceil(diff / 60000))} min`, tone: 'warn' };
+  }
+  if (diff < 48 * 60 * 60 * 1000) {
+    return { text: `Due in ${Math.ceil(diff / (60 * 60 * 1000))}h`, tone: 'warn' };
+  }
+  return { text: `Due ${dueFormat.format(dueAt)}`, tone: 'muted' };
+}
+
+function submissionMeta(item: AssignmentItem): {
+  text: string;
+  tone: 'ok' | 'warn' | 'muted';
+} {
+  switch (item.state) {
+    case 'TURNED_IN':
+      return { text: 'Submitted', tone: 'ok' };
+    case 'RETURNED':
+      return { text: 'Returned', tone: 'ok' };
+    case 'NEW':
+    case 'CREATED':
+      return { text: 'Not submitted', tone: 'warn' };
+    case 'RECLAIMED_BY_STUDENT':
+      return { text: 'Reclaimed', tone: 'warn' };
+    default:
+      return { text: 'Not tracked', tone: 'muted' };
+  }
+}
+
+function nextDeadlines(items: AssignmentItem[]): AssignmentItem[] {
+  const now = Date.now();
+  const week = 7 * 24 * 60 * 60 * 1000;
+  return items
+    .filter(
+      (item) =>
+        item.due_at !== null && item.due_at > now && item.due_at <= now + week && !isDone(item.state)
+    )
+    .sort((a, b) => (a.due_at ?? 0) - (b.due_at ?? 0));
 }
 
 function Icon({ name, size = 22 }: { name: IconName; size?: number }): ReactNode {
@@ -302,12 +391,14 @@ function Today({
   retry,
   go,
   mail,
+  assignments,
 }: {
   health: Health | null;
   healthError: string | null;
   retry: () => void;
   go: (screen: Screen) => void;
   mail: MailData;
+  assignments: AssignmentData;
 }): ReactNode {
   const now = new Date();
   const dateLabel = new Intl.DateTimeFormat('en-IN', {
@@ -335,6 +426,19 @@ function Today({
           : mail.items.length > 0
             ? `${mail.items.length} recent · ${urgent.length} urgent`
             : 'No mail yet.';
+  const deadlines = nextDeadlines(assignments.items);
+  const classroomDetail =
+    assignments.loading && assignments.items.length === 0
+      ? 'Checking Classroom…'
+      : assignments.reconnect
+        ? 'Reconnect needed.'
+        : assignments.error || assignments.sync?.status === 'error'
+          ? 'Could not load assignments.'
+          : deadlines.length > 0
+            ? `${deadlines.length} due this week`
+            : assignments.items.length > 0
+              ? 'Nothing due this week.'
+              : 'No assignments yet.';
 
   return (
     <section className="screen">
@@ -367,6 +471,32 @@ function Today({
         </div>
       ) : null}
 
+      {deadlines.length > 0 ? (
+        <div className="stack deadline-stack">
+          <div className="urgent-head">
+            <span className="pill pill--warn">
+              <span className="dot" /> Due this week
+            </span>
+            <span className="urgent-count">{deadlines.length}</span>
+          </div>
+          {deadlines.slice(0, 3).map((item) => {
+            const due = dueMeta(item.due_at);
+            return (
+              <button
+                key={item.id}
+                type="button"
+                className="deadline-item card"
+                onClick={() => go('classroom')}
+              >
+                <span className="deadline-course">{item.course_name ?? 'Classroom'}</span>
+                <span className="deadline-title">{item.title}</span>
+                <span className={`deadline-due deadline-due--${due.tone}`}>{due.text}</span>
+              </button>
+            );
+          })}
+        </div>
+      ) : null}
+
       <div className="stack">
         <SectionCard
           icon="mail"
@@ -378,8 +508,8 @@ function Today({
         <SectionCard
           icon="book"
           title="Classroom"
-          detail="Assignments will land here."
-          meta="Next"
+          detail={classroomDetail}
+          meta={deadlines.length > 0 ? `${deadlines.length} due` : 'Open'}
           onClick={() => go('classroom')}
         />
         <SectionCard
@@ -400,16 +530,16 @@ function Today({
 
       <div className="card setup">
         <div className="setup-head">
-          <span className="pill">Phase 2</span>
-          <span className="setup-step">2 of 6</span>
+          <span className="pill">Phase 3</span>
+          <span className="setup-step">3 of 6</span>
         </div>
-        <p className="setup-title">Mail is live.</p>
+        <p className="setup-title">Mail and classwork are live.</p>
         <p className="setup-copy">
-          The Worker polls Gmail every ten minutes, classifies what it finds, and sends a
-          priority-5 alert for the things that hurt to miss.
+          Gmail is polled every ten minutes and Classroom every thirty. Priority-5 mail and
+          priority-4 deadline alerts land on your phone before you have to look.
         </p>
         <div className="progress" aria-hidden="true">
-          <span className="progress-fill progress-fill--p2" />
+          <span className="progress-fill progress-fill--p3" />
         </div>
       </div>
     </section>
@@ -547,24 +677,167 @@ function Mail({
   );
 }
 
-function Classroom(): ReactNode {
+function AssignmentCard({ item }: { item: AssignmentItem }): ReactNode {
+  const done = isDone(item.state);
+  const due = dueMeta(item.due_at, done);
+  const submission = submissionMeta(item);
+
+  return (
+    <article
+      className={`assignment card ${due.tone === 'danger' && !done ? 'assignment--overdue' : ''}`}
+    >
+      <div className="assignment-top">
+        <h3 className="assignment-title">{item.title}</h3>
+        <span className={`due due--${due.tone}`}>{due.text}</span>
+      </div>
+      <div className="assignment-foot">
+        <span className={`chip chip--${submission.tone}`}>{submission.text}</span>
+        {item.link ? (
+          <a className="mail-open" href={item.link} target="_blank" rel="noreferrer">
+            Open in Classroom <Icon name="link" size={14} />
+          </a>
+        ) : null}
+      </div>
+    </article>
+  );
+}
+
+function Classroom({
+  assignments,
+  onSync,
+  syncing,
+}: {
+  assignments: AssignmentData;
+  onSync: () => void;
+  syncing: boolean;
+}): ReactNode {
+  const dated = assignments.items
+    .filter((item) => item.due_at !== null)
+    .sort((a, b) => (a.due_at ?? 0) - (b.due_at ?? 0));
+  const undated = assignments.items
+    .filter((item) => item.due_at === null)
+    .sort((a, b) => a.title.localeCompare(b.title));
+
+  const groups = new Map<string, AssignmentItem[]>();
+  for (const item of dated) {
+    const name = item.course_name ?? 'Classroom';
+    const group = groups.get(name);
+    if (group) group.push(item);
+    else groups.set(name, [item]);
+  }
+  const orderedGroups = [...groups.entries()].sort((a, b) => {
+    const nextDue = (items: AssignmentItem[]): number => {
+      const pending = items.find((item) => !isDone(item.state));
+      return pending?.due_at ?? items[0].due_at ?? Number.POSITIVE_INFINITY;
+    };
+    return nextDue(a[1]) - nextDue(b[1]) || a[0].localeCompare(b[0]);
+  });
+  const usingEmail = assignments.items.some((item) => item.source === 'gmail');
+
   return (
     <section className="screen">
       <ScreenHead title="Classroom" lede="Due dates, before they bite." />
-      <Empty
-        title="No assignments yet"
-        body="The Classroom API connects after Gmail. If JIIT blocks it, notification emails become the fallback source."
-        action={
-          <a
-            className="btn btn--ghost"
-            href="https://classroom.google.com/"
-            target="_blank"
-            rel="noreferrer"
-          >
-            Open Classroom <Icon name="link" size={16} />
+
+      {assignments.reconnect ? (
+        <div className="banner banner--warn">
+          <div>
+            <p className="banner-title">Classroom needs reconnecting.</p>
+            <p className="banner-copy">
+              Google's Classroom permission is missing or expired. One tap re-consents.
+            </p>
+          </div>
+          <a className="btn btn--ghost" href="/auth/login?reconnect=1">
+            Reconnect
           </a>
-        }
-      />
+        </div>
+      ) : null}
+
+      <div className="sync-bar card">
+        <div className="sync-copy">
+          <span className={`pill ${assignments.sync?.status === 'ok' ? '' : 'pill--muted'}`}>
+            <span className="dot" />{' '}
+            {assignments.sync?.status === 'ok'
+              ? 'Synced'
+              : assignments.sync
+                ? assignments.sync.status
+                : 'Waiting'}
+          </span>
+          <span className="sync-text">
+            {assignments.sync?.last_run_at
+              ? `Checked ${timeAgo(assignments.sync.last_run_at)}`
+              : 'Not checked yet'}
+            {assignments.items.length > 0 ? ` · ${assignments.items.length} items` : ''}
+          </span>
+        </div>
+        <button type="button" className="btn btn--ghost" onClick={onSync} disabled={syncing}>
+          {syncing ? 'Checking…' : 'Check now'}
+        </button>
+      </div>
+
+      {usingEmail ? (
+        <p className="hint">
+          Classroom: using email source. Submission state is not tracked for those items.
+        </p>
+      ) : null}
+
+      {assignments.error ? <p className="hint hint--warn">{assignments.error}</p> : null}
+      {assignments.sync?.error && !assignments.error ? (
+        <p className="hint hint--warn">{assignments.sync.error}</p>
+      ) : null}
+
+      {assignments.loading && assignments.items.length === 0 ? (
+        <div className="card">
+          <p className="card-copy">Loading assignments…</p>
+        </div>
+      ) : null}
+
+      {!assignments.loading && !assignments.error && assignments.items.length === 0 ? (
+        <Empty
+          title="No assignments yet"
+          body="The Worker checks active Classroom courses every thirty minutes. If this stays empty, run a manual check or reconnect Google."
+          action={
+            <button type="button" className="btn btn--ghost" onClick={onSync} disabled={syncing}>
+              {syncing ? 'Checking…' : 'Check Classroom'}
+            </button>
+          }
+        />
+      ) : null}
+
+      {orderedGroups.map(([course, items]) => (
+        <section className="course" key={course}>
+          <div className="course-head">
+            <h2 className="course-name">{course}</h2>
+            <span className="course-count">{items.length}</span>
+          </div>
+          <div className="assignment-list">
+            {items.map((item) => (
+              <AssignmentCard key={item.id} item={item} />
+            ))}
+          </div>
+        </section>
+      ))}
+
+      {undated.length > 0 ? (
+        <details className="undated card">
+          <summary className="undated-summary">
+            <span>No due date</span>
+            <span className="undated-count">{undated.length}</span>
+          </summary>
+          <ul className="undated-list">
+            {undated.map((item) => (
+              <li className="undated-item" key={item.id}>
+                <span className="undated-course">{item.course_name ?? 'Classroom'}</span>
+                <span className="undated-title">{item.title}</span>
+                {item.link ? (
+                  <a className="mail-open" href={item.link} target="_blank" rel="noreferrer">
+                    Open
+                  </a>
+                ) : null}
+              </li>
+            ))}
+          </ul>
+        </details>
+      ) : null}
     </section>
   );
 }
@@ -625,15 +898,35 @@ function Settings({
   retry,
   email,
   mail,
+  assignments,
 }: {
   health: Health | null;
   healthError: string | null;
   retry: () => void;
   email: string | null;
   mail: MailData;
+  assignments: AssignmentData;
 }): ReactNode {
   const [sending, setSending] = useState(false);
   const [test, setTest] = useState<{ ok: boolean; text: string } | null>(null);
+
+  const classroomStatus = assignments.reconnect
+    ? 'Reconnect needed'
+    : assignments.sync?.status === 'ok'
+      ? 'Synced'
+      : assignments.sync?.status === 'partial'
+        ? 'Partial'
+        : assignments.sync?.status === 'error'
+          ? 'Error'
+          : email
+            ? 'Authorized'
+            : 'Not connected';
+  const classroomTone =
+    assignments.reconnect || assignments.sync?.status === 'error'
+      ? 'warn'
+      : assignments.sync?.status === 'ok'
+        ? 'ok'
+        : 'muted';
 
   async function sendTest(): Promise<void> {
     setSending(true);
@@ -687,7 +980,14 @@ function Settings({
           label="Last mail sync"
           value={mail.sync?.last_run_at ? timeAgo(mail.sync.last_run_at) : '—'}
         />
-        <Row label="Classroom" value={email ? 'Authorized' : 'Not connected'} tone={email ? 'ok' : 'muted'} />
+        <Row label="Classroom" value={classroomStatus} tone={classroomTone} />
+        <Row
+          label="Last Classroom sync"
+          value={assignments.sync?.last_run_at ? timeAgo(assignments.sync.last_run_at) : '—'}
+        />
+        {assignments.items.some((item) => item.source === 'gmail') ? (
+          <Row label="Classroom source" value="Email fallback" tone="warn" />
+        ) : null}
         <Row label="Portal" value="Manual sync" />
         <Row
           label="Alerts"
@@ -699,9 +999,9 @@ function Settings({
             Retry health check
           </button>
         ) : null}
-        {mail.reconnect ? (
+        {mail.reconnect || assignments.reconnect ? (
           <a className="btn btn--wide settings-reconnect" href="/auth/login?reconnect=1">
-            Reconnect Gmail
+            Reconnect Google
           </a>
         ) : null}
         <a className="btn btn--ghost btn--wide settings-signout" href="/auth/logout">
@@ -712,8 +1012,8 @@ function Settings({
       <div className="card">
         <h2 className="card-title">Alerts</h2>
         <p className="card-copy">
-          ntfy delivers priority-5 alerts even when the app is closed. Send one to prove the
-          pipe.
+          ntfy delivers priority-4 and priority-5 alerts even when the app is closed. Send one
+          to prove the pipe.
         </p>
         <button
           type="button"
@@ -756,7 +1056,15 @@ export default function App(): ReactNode {
     sync: null,
     reconnect: false,
   });
+  const [assignments, setAssignments] = useState<AssignmentData>({
+    loading: true,
+    error: null,
+    items: [],
+    sync: null,
+    reconnect: false,
+  });
   const [syncing, setSyncing] = useState(false);
+  const [syncingClassroom, setSyncingClassroom] = useState(false);
 
   async function loadHealth(): Promise<void> {
     setHealthError(null);
@@ -813,6 +1121,41 @@ export default function App(): ReactNode {
     }
   }
 
+  async function loadAssignments(): Promise<void> {
+    setAssignments((previous) => ({ ...previous, loading: true, error: null }));
+    try {
+      const response = await fetch('/api/assignments', {
+        headers: { accept: 'application/json' },
+      });
+      if (response.status === 401) {
+        window.location.assign('/login');
+        return;
+      }
+      const body = (await response.json()) as {
+        ok?: boolean;
+        items?: AssignmentItem[];
+        sync?: MailSync | null;
+        reconnect?: boolean;
+        error?: string;
+      };
+      setAssignments({
+        loading: false,
+        error: response.ok
+          ? null
+          : body.error ?? `Classroom request failed (${response.status}).`,
+        items: body.items ?? [],
+        sync: body.sync ?? null,
+        reconnect: Boolean(body.reconnect),
+      });
+    } catch {
+      setAssignments((previous) => ({
+        ...previous,
+        loading: false,
+        error: 'Could not reach the API.',
+      }));
+    }
+  }
+
   async function syncNow(): Promise<void> {
     setSyncing(true);
     try {
@@ -821,11 +1164,27 @@ export default function App(): ReactNode {
         window.location.assign('/login');
         return;
       }
-      await loadMail();
+      await Promise.all([loadMail(), loadAssignments()]);
     } catch {
-      await loadMail();
+      await Promise.all([loadMail(), loadAssignments()]);
     } finally {
       setSyncing(false);
+    }
+  }
+
+  async function syncClassroomNow(): Promise<void> {
+    setSyncingClassroom(true);
+    try {
+      const response = await fetch('/api/sync/classroom', { method: 'POST' });
+      if (response.status === 401) {
+        window.location.assign('/login');
+        return;
+      }
+      await loadAssignments();
+    } catch {
+      await loadAssignments();
+    } finally {
+      setSyncingClassroom(false);
     }
   }
 
@@ -833,6 +1192,7 @@ export default function App(): ReactNode {
     void loadHealth();
     void loadSession();
     void loadMail();
+    void loadAssignments();
   }, []);
 
   useEffect(() => {
@@ -857,7 +1217,13 @@ export default function App(): ReactNode {
       case 'mail':
         return <Mail mail={mail} onSync={() => void syncNow()} syncing={syncing} />;
       case 'classroom':
-        return <Classroom />;
+        return (
+          <Classroom
+            assignments={assignments}
+            onSync={() => void syncClassroomNow()}
+            syncing={syncingClassroom}
+          />
+        );
       case 'attendance':
         return <Attendance />;
       case 'exams':
@@ -870,6 +1236,7 @@ export default function App(): ReactNode {
             retry={() => void loadHealth()}
             email={email}
             mail={mail}
+            assignments={assignments}
           />
         );
       case 'today':
@@ -881,6 +1248,7 @@ export default function App(): ReactNode {
             retry={() => void loadHealth()}
             go={go}
             mail={mail}
+            assignments={assignments}
           />
         );
     }
