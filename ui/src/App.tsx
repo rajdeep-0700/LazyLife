@@ -16,6 +16,32 @@ type Session = {
   email: string;
 };
 
+type MailItem = {
+  id: string;
+  from_addr: string;
+  from_name: string | null;
+  subject: string | null;
+  snippet: string | null;
+  received_at: number;
+  category: string;
+  is_urgent: number;
+};
+
+type MailSync = {
+  status: string;
+  last_run_at: number | null;
+  last_success_at: number | null;
+  error: string | null;
+};
+
+type MailData = {
+  loading: boolean;
+  error: string | null;
+  items: MailItem[];
+  sync: MailSync | null;
+  reconnect: boolean;
+};
+
 type IconName =
   | 'home'
   | 'mail'
@@ -47,6 +73,34 @@ const NAV = [
 function screenFromHash(hash: string): Screen {
   const value = hash.replace(/^#\/?/, '');
   return SCREENS.includes(value as Screen) ? (value as Screen) : 'today';
+}
+
+const CATEGORY_LABELS: Record<string, string> = {
+  urgent: 'Urgent',
+  academic: 'Academic',
+  admin: 'Admin',
+  classroom: 'Classroom',
+  newsletter: 'Newsletter',
+  other: 'Other',
+};
+
+function timeAgo(timestamp: number): string {
+  const minutes = Math.max(0, Math.round((Date.now() - timestamp) / 60000));
+  if (minutes < 1) return 'just now';
+  if (minutes < 60) return `${minutes}m ago`;
+  const hours = Math.round(minutes / 60);
+  if (hours < 24) return `${hours}h ago`;
+  const days = Math.round(hours / 24);
+  if (days < 7) return `${days}d ago`;
+  return new Intl.DateTimeFormat('en-IN', { day: 'numeric', month: 'short' }).format(timestamp);
+}
+
+function senderLabel(item: MailItem): string {
+  return item.from_name || item.from_addr;
+}
+
+function isHighStakes(item: MailItem): boolean {
+  return item.is_urgent === 1 || item.category === 'urgent';
 }
 
 function Icon({ name, size = 22 }: { name: IconName; size?: number }): ReactNode {
@@ -247,11 +301,13 @@ function Today({
   healthError,
   retry,
   go,
+  mail,
 }: {
   health: Health | null;
   healthError: string | null;
   retry: () => void;
   go: (screen: Screen) => void;
+  mail: MailData;
 }): ReactNode {
   const now = new Date();
   const dateLabel = new Intl.DateTimeFormat('en-IN', {
@@ -268,6 +324,17 @@ function Today({
     }).format(now)
   );
   const greeting = hour < 12 ? 'Good morning.' : hour < 17 ? 'Good afternoon.' : 'Good evening.';
+  const urgent = mail.items.filter(isHighStakes);
+  const mailDetail =
+    mail.loading && mail.items.length === 0
+      ? 'Checking Gmail…'
+      : mail.reconnect
+        ? 'Reconnect needed.'
+        : mail.error
+          ? 'Could not load mail.'
+          : mail.items.length > 0
+            ? `${mail.items.length} recent · ${urgent.length} urgent`
+            : 'No mail yet.';
 
   return (
     <section className="screen">
@@ -277,12 +344,35 @@ function Today({
 
       <StatusCard health={health} error={healthError} onRetry={retry} />
 
+      {urgent.length > 0 ? (
+        <div className="stack urgent-stack">
+          <div className="urgent-head">
+            <span className="pill pill--danger">
+              <span className="dot" /> Needs attention
+            </span>
+            <span className="urgent-count">{urgent.length}</span>
+          </div>
+          {urgent.slice(0, 3).map((item) => (
+            <button
+              key={item.id}
+              type="button"
+              className="urgent-item card"
+              onClick={() => go('mail')}
+            >
+              <span className="urgent-sender">{senderLabel(item)}</span>
+              <span className="urgent-subject">{item.subject || '(no subject)'}</span>
+              <span className="urgent-time">{timeAgo(item.received_at)}</span>
+            </button>
+          ))}
+        </div>
+      ) : null}
+
       <div className="stack">
         <SectionCard
           icon="mail"
           title="Mail"
-          detail="Not connected yet."
-          meta="Next"
+          detail={mailDetail}
+          meta="Open"
           onClick={() => go('mail')}
         />
         <SectionCard
@@ -310,35 +400,149 @@ function Today({
 
       <div className="card setup">
         <div className="setup-head">
-          <span className="pill">Phase 1</span>
-          <span className="setup-step">1 of 6</span>
+          <span className="pill">Phase 2</span>
+          <span className="setup-step">2 of 6</span>
         </div>
-        <p className="setup-title">The shell is alive.</p>
+        <p className="setup-title">Mail is live.</p>
         <p className="setup-copy">
-          Worker, database, installable app, and alerts are next. Gmail is the first data
-          source to connect.
+          The Worker polls Gmail every ten minutes, classifies what it finds, and sends a
+          priority-5 alert for the things that hurt to miss.
         </p>
         <div className="progress" aria-hidden="true">
-          <span className="progress-fill progress-fill--p1" />
+          <span className="progress-fill progress-fill--p2" />
         </div>
       </div>
     </section>
   );
 }
 
-function Mail(): ReactNode {
+function Mail({
+  mail,
+  onSync,
+  syncing,
+}: {
+  mail: MailData;
+  onSync: () => void;
+  syncing: boolean;
+}): ReactNode {
+  const [filter, setFilter] = useState<'all' | 'urgent' | 'academic' | 'classroom' | 'other'>(
+    'all'
+  );
+
+  const visible = mail.items.filter((item) => {
+    if (filter === 'all') return true;
+    if (filter === 'urgent') return isHighStakes(item);
+    if (filter === 'academic') return item.category === 'academic';
+    if (filter === 'classroom') return item.category === 'classroom';
+    return !['urgent', 'academic', 'classroom'].includes(item.category);
+  });
+
   return (
     <section className="screen">
       <ScreenHead title="Mail" lede="Sorted, but only when you need it." />
-      <Empty
-        title="No Gmail yet"
-        body="Gmail is the backbone of LazyLife. Once connected, registrar mail and Classroom notices land here first."
-        action={
-          <a className="btn btn--ghost" href="https://mail.google.com/" target="_blank" rel="noreferrer">
-            Open Gmail <Icon name="link" size={16} />
+
+      {mail.reconnect ? (
+        <div className="banner banner--warn">
+          <div>
+            <p className="banner-title">Gmail needs reconnecting.</p>
+            <p className="banner-copy">
+              Google's token expires weekly while the app is unverified. One tap fixes it.
+            </p>
+          </div>
+          <a className="btn btn--ghost" href="/auth/login?reconnect=1">
+            Reconnect
           </a>
-        }
-      />
+        </div>
+      ) : null}
+
+      <div className="sync-bar card">
+        <div className="sync-copy">
+          <span className={`pill ${mail.sync?.status === 'ok' ? '' : 'pill--muted'}`}>
+            <span className="dot" />{' '}
+            {mail.sync?.status === 'ok' ? 'Synced' : mail.sync ? mail.sync.status : 'Waiting'}
+          </span>
+          <span className="sync-text">
+            {mail.sync?.last_run_at ? `Checked ${timeAgo(mail.sync.last_run_at)}` : 'Not checked yet'}
+            {mail.items.length > 0 ? ` · ${mail.items.length} stored` : ''}
+          </span>
+        </div>
+        <button type="button" className="btn btn--ghost" onClick={onSync} disabled={syncing}>
+          {syncing ? 'Checking…' : 'Check now'}
+        </button>
+      </div>
+
+      {mail.error ? <p className="hint hint--warn">{mail.error}</p> : null}
+
+      {mail.loading && mail.items.length === 0 ? (
+        <div className="card">
+          <p className="card-copy">Loading mail…</p>
+        </div>
+      ) : null}
+
+      {!mail.loading && !mail.error && mail.items.length === 0 ? (
+        <Empty
+          title="No mail yet"
+          body="The Worker polls Gmail every ten minutes. If this stays empty, run a manual check above or reconnect Gmail."
+        />
+      ) : null}
+
+      {mail.items.length > 0 ? (
+        <>
+          <div className="filters" role="tablist" aria-label="Mail filter">
+            {(['all', 'urgent', 'academic', 'classroom', 'other'] as const).map((key) => (
+              <button
+                key={key}
+                type="button"
+                role="tab"
+                aria-selected={filter === key}
+                className={`filter ${filter === key ? 'filter--active' : ''}`}
+                onClick={() => setFilter(key)}
+              >
+                {key === 'all'
+                  ? 'All'
+                  : key === 'urgent'
+                    ? 'Urgent'
+                    : key === 'academic'
+                      ? 'Academic'
+                      : key === 'classroom'
+                        ? 'Classroom'
+                        : 'Other'}
+              </button>
+            ))}
+          </div>
+
+          <div className="mail-list">
+            {visible.map((item) => (
+              <article
+                key={item.id}
+                className={`mail-item card ${isHighStakes(item) ? 'mail-item--urgent' : ''}`}
+              >
+                <div className="mail-top">
+                  <span className="mail-from">{senderLabel(item)}</span>
+                  <span className="mail-time">{timeAgo(item.received_at)}</span>
+                </div>
+                <h2 className="mail-subject">{item.subject || '(no subject)'}</h2>
+                {item.snippet ? <p className="mail-snippet">{item.snippet}</p> : null}
+                <div className="mail-foot">
+                  <span className={`chip ${isHighStakes(item) ? 'chip--urgent' : ''}`}>
+                    {CATEGORY_LABELS[item.category] ?? item.category}
+                  </span>
+                  <a
+                    className="mail-open"
+                    href={`https://mail.google.com/mail/u/0/#inbox/${item.id}`}
+                    target="_blank"
+                    rel="noreferrer"
+                  >
+                    Open in Gmail <Icon name="link" size={14} />
+                  </a>
+                </div>
+              </article>
+            ))}
+          </div>
+
+          {visible.length === 0 ? <p className="hint">Nothing in this filter.</p> : null}
+        </>
+      ) : null}
     </section>
   );
 }
@@ -420,11 +624,13 @@ function Settings({
   healthError,
   retry,
   email,
+  mail,
 }: {
   health: Health | null;
   healthError: string | null;
   retry: () => void;
   email: string | null;
+  mail: MailData;
 }): ReactNode {
   const [sending, setSending] = useState(false);
   const [test, setTest] = useState<{ ok: boolean; text: string } | null>(null);
@@ -472,7 +678,15 @@ function Settings({
           value={health?.checks.db === 'ok' ? 'Connected' : 'Not reachable'}
           tone={health?.checks.db === 'ok' ? 'ok' : 'warn'}
         />
-        <Row label="Gmail" value={email ? 'Authorized' : 'Not connected'} tone={email ? 'ok' : 'muted'} />
+        <Row
+          label="Gmail"
+          value={mail.reconnect ? 'Reconnect needed' : email ? 'Authorized' : 'Not connected'}
+          tone={mail.reconnect ? 'warn' : email ? 'ok' : 'muted'}
+        />
+        <Row
+          label="Last mail sync"
+          value={mail.sync?.last_run_at ? timeAgo(mail.sync.last_run_at) : '—'}
+        />
         <Row label="Classroom" value={email ? 'Authorized' : 'Not connected'} tone={email ? 'ok' : 'muted'} />
         <Row label="Portal" value="Manual sync" />
         <Row
@@ -484,6 +698,11 @@ function Settings({
           <button type="button" className="btn btn--ghost btn--wide" onClick={retry}>
             Retry health check
           </button>
+        ) : null}
+        {mail.reconnect ? (
+          <a className="btn btn--wide settings-reconnect" href="/auth/login?reconnect=1">
+            Reconnect Gmail
+          </a>
         ) : null}
         <a className="btn btn--ghost btn--wide settings-signout" href="/auth/logout">
           Sign out
@@ -530,6 +749,14 @@ export default function App(): ReactNode {
   const [health, setHealth] = useState<Health | null>(null);
   const [healthError, setHealthError] = useState<string | null>(null);
   const [email, setEmail] = useState<string | null>(null);
+  const [mail, setMail] = useState<MailData>({
+    loading: true,
+    error: null,
+    items: [],
+    sync: null,
+    reconnect: false,
+  });
+  const [syncing, setSyncing] = useState(false);
 
   async function loadHealth(): Promise<void> {
     setHealthError(null);
@@ -557,9 +784,55 @@ export default function App(): ReactNode {
     }
   }
 
+  async function loadMail(): Promise<void> {
+    setMail((previous) => ({ ...previous, loading: true, error: null }));
+    try {
+      const response = await fetch('/api/mail?limit=100', {
+        headers: { accept: 'application/json' },
+      });
+      if (response.status === 401) {
+        window.location.assign('/login');
+        return;
+      }
+      const body = (await response.json()) as {
+        ok?: boolean;
+        items?: MailItem[];
+        sync?: MailSync | null;
+        reconnect?: boolean;
+        error?: string;
+      };
+      setMail({
+        loading: false,
+        error: response.ok ? null : body.error ?? `Mail request failed (${response.status}).`,
+        items: body.items ?? [],
+        sync: body.sync ?? null,
+        reconnect: Boolean(body.reconnect),
+      });
+    } catch {
+      setMail((previous) => ({ ...previous, loading: false, error: 'Could not reach the API.' }));
+    }
+  }
+
+  async function syncNow(): Promise<void> {
+    setSyncing(true);
+    try {
+      const response = await fetch('/api/sync/gmail', { method: 'POST' });
+      if (response.status === 401) {
+        window.location.assign('/login');
+        return;
+      }
+      await loadMail();
+    } catch {
+      await loadMail();
+    } finally {
+      setSyncing(false);
+    }
+  }
+
   useEffect(() => {
     void loadHealth();
     void loadSession();
+    void loadMail();
   }, []);
 
   useEffect(() => {
@@ -582,7 +855,7 @@ export default function App(): ReactNode {
   function renderScreen(): ReactNode {
     switch (screen) {
       case 'mail':
-        return <Mail />;
+        return <Mail mail={mail} onSync={() => void syncNow()} syncing={syncing} />;
       case 'classroom':
         return <Classroom />;
       case 'attendance':
@@ -596,6 +869,7 @@ export default function App(): ReactNode {
             healthError={healthError}
             retry={() => void loadHealth()}
             email={email}
+            mail={mail}
           />
         );
       case 'today':
@@ -606,6 +880,7 @@ export default function App(): ReactNode {
             healthError={healthError}
             retry={() => void loadHealth()}
             go={go}
+            mail={mail}
           />
         );
     }

@@ -1,38 +1,8 @@
-interface Env {
-  DB: D1Database;
-  ASSETS: Fetcher;
-  APP_NAME: string;
-  TIMEZONE: string;
-  APP_URL?: string;
-  NTFY_TOPIC?: string;
-  NTFY_TOKEN?: string;
-  HEALTHCHECK_URL?: string;
-  GOOGLE_CLIENT_ID?: string;
-  GOOGLE_CLIENT_SECRET?: string;
-  ALLOWED_EMAIL?: string;
-  SESSION_SECRET?: string;
-}
+import { runGmailJob } from './gmail';
+import { appUrl, publishNtfy } from './notify';
+import type { Env, GoogleTokens, GoogleUser, Session } from './types';
 
-type Session = {
-  email: string;
-  exp: number;
-};
-
-type GoogleTokens = {
-  access_token?: string;
-  refresh_token?: string;
-  expires_in?: number;
-  scope?: string;
-  error?: string;
-  error_description?: string;
-};
-
-type GoogleUser = {
-  email?: string;
-  verified_email?: boolean;
-};
-
-const VERSION = '0.1.0';
+const VERSION = '0.2.0';
 
 const JOBS: Record<string, string> = {
   '*/10 * * * *': 'gmail',
@@ -351,15 +321,21 @@ async function authLogin(request: Request, env: Env): Promise<Response> {
   url.searchParams.set('include_granted_scopes', 'true');
   url.searchParams.set('state', state);
 
-  try {
-    const existing = await env.DB.prepare(
-      'SELECT refresh_token FROM oauth WHERE provider = ?'
-    )
-      .bind('google')
-      .first<{ refresh_token: string | null }>();
-    if (!existing?.refresh_token) url.searchParams.set('prompt', 'consent');
-  } catch {
+  if (new URL(request.url).searchParams.get('reconnect') === '1') {
     url.searchParams.set('prompt', 'consent');
+  } else {
+    try {
+      const existing = await env.DB.prepare(
+        'SELECT refresh_token, last_error FROM oauth WHERE provider = ?'
+      )
+        .bind('google')
+        .first<{ refresh_token: string | null; last_error: string | null }>();
+      if (!existing?.refresh_token || existing.last_error?.startsWith('invalid_grant')) {
+        url.searchParams.set('prompt', 'consent');
+      }
+    } catch {
+      url.searchParams.set('prompt', 'consent');
+    }
   }
 
   return redirect(url.toString(), {
@@ -502,39 +478,18 @@ async function health(env: Env): Promise<Response> {
   );
 }
 
-async function publishNtfy(
-  env: Env,
-  message: { title: string; body: string; priority?: number; tags?: string; click?: string }
-): Promise<Response> {
-  if (!env.NTFY_TOPIC) throw new Error('NTFY_TOPIC is not configured');
-
-  const headers: Record<string, string> = {
-    Title: message.title,
-    Priority: String(message.priority ?? 3),
-    Tags: message.tags ?? 'test_tube',
-  };
-  if (message.click) headers.Click = message.click;
-  if (env.NTFY_TOKEN) headers.Authorization = `Bearer ${env.NTFY_TOKEN}`;
-
-  return fetch(`https://ntfy.sh/${encodeURIComponent(env.NTFY_TOPIC)}`, {
-    method: 'POST',
-    headers,
-    body: message.body,
-  });
-}
-
 async function ntfyTest(request: Request, env: Env): Promise<Response> {
   if (!env.NTFY_TOPIC) {
     return json({ ok: false, error: 'NTFY_TOPIC is not configured' }, 400);
   }
 
-  const appUrl = env.APP_URL || new URL(request.url).origin;
+  const link = appUrl(env, request);
   const response = await publishNtfy(env, {
     title: 'LazyLife test alert',
     body: 'If this reached your phone, alerts are wired correctly.',
     priority: 5,
     tags: 'test_tube',
-    click: appUrl,
+    ...(link ? { click: link } : {}),
   });
 
   const text = await response.text();
@@ -559,6 +514,91 @@ async function handleApi(request: Request, env: Env, session: Session): Promise<
       return json({ error: 'method_not_allowed' }, 405, { allow: 'POST' });
     }
     return ntfyTest(request, env);
+  }
+
+  if (path === '/api/mail') {
+    if (request.method !== 'GET') {
+      return json({ error: 'method_not_allowed' }, 405, { allow: 'GET' });
+    }
+
+    const url = new URL(request.url);
+    const requested = Number(url.searchParams.get('limit') ?? '50');
+    const limit = Number.isFinite(requested)
+      ? Math.min(Math.max(Math.trunc(requested), 1), 200)
+      : 50;
+    const category = url.searchParams.get('category');
+
+    const rows = category
+      ? await env.DB.prepare(
+          `SELECT id, from_addr, from_name, subject, snippet, received_at, category, is_urgent
+           FROM emails WHERE category = ? ORDER BY received_at DESC LIMIT ?`
+        )
+          .bind(category, limit)
+          .all()
+      : await env.DB.prepare(
+          `SELECT id, from_addr, from_name, subject, snippet, received_at, category, is_urgent
+           FROM emails ORDER BY received_at DESC LIMIT ?`
+        )
+          .bind(limit)
+          .all();
+
+    const sync = await env.DB.prepare(
+      'SELECT status, last_run_at, last_success_at, error FROM sync_state WHERE job = ?'
+    )
+      .bind('gmail')
+      .first<{
+        status: string;
+        last_run_at: number | null;
+        last_success_at: number | null;
+        error: string | null;
+      }>();
+
+    const oauth = await env.DB.prepare(
+      'SELECT last_error FROM oauth WHERE provider = ?'
+    )
+      .bind('google')
+      .first<{ last_error: string | null }>();
+
+    const reconnect =
+      sync?.status === 'reconnect' || Boolean(oauth?.last_error?.startsWith('invalid_grant'));
+
+    return json({ ok: true, items: rows.results ?? [], sync: sync ?? null, reconnect });
+  }
+
+  if (path === '/api/alerts') {
+    if (request.method !== 'GET') {
+      return json({ error: 'method_not_allowed' }, 405, { allow: 'GET' });
+    }
+
+    const url = new URL(request.url);
+    const requested = Number(url.searchParams.get('limit') ?? '50');
+    const limit = Number.isFinite(requested)
+      ? Math.min(Math.max(Math.trunc(requested), 1), 200)
+      : 50;
+
+    const rows = await env.DB.prepare(
+      `SELECT id, dedupe_key, kind, title, priority, link, created_at, sent_at, read_at, error
+       FROM alerts ORDER BY created_at DESC LIMIT ?`
+    )
+      .bind(limit)
+      .all();
+
+    return json({ ok: true, items: rows.results ?? [] });
+  }
+
+  if (path === '/api/sync/gmail') {
+    if (request.method !== 'POST') {
+      return json({ error: 'method_not_allowed' }, 405, { allow: 'POST' });
+    }
+
+    const result = await runGmailJob(env);
+    const status =
+      result.status === 'ok' || result.status === 'partial'
+        ? 200
+        : result.status === 'error'
+          ? 502
+          : 409;
+    return json({ ok: status < 400, ...result }, status);
   }
 
   return json({ error: 'not_found' }, 404);
@@ -655,19 +695,24 @@ export default {
     console.log(JSON.stringify({ event: 'cron', job, cron: controller.cron, at: new Date(now).toISOString() }));
 
     try {
-      await env.DB.prepare(
-        `INSERT INTO sync_state (job, last_run_at, status)
-         VALUES (?, ?, 'stub')
-         ON CONFLICT(job) DO UPDATE SET
-           last_run_at = excluded.last_run_at,
-           status = excluded.status`
-      )
-        .bind(job, now)
-        .run();
+      if (job === 'gmail') {
+        const result = await runGmailJob(env, now);
+        console.log(JSON.stringify({ event: 'gmail-run', ...result }));
+      } else {
+        await env.DB.prepare(
+          `INSERT INTO sync_state (job, last_run_at, status)
+           VALUES (?, ?, 'stub')
+           ON CONFLICT(job) DO UPDATE SET
+             last_run_at = excluded.last_run_at,
+             status = excluded.status`
+        )
+          .bind(job, now)
+          .run();
+      }
     } catch (error) {
       console.log(
         JSON.stringify({
-          event: 'cron-db-error',
+          event: 'cron-error',
           job,
           error: error instanceof Error ? error.message : String(error),
         })

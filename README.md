@@ -50,6 +50,11 @@ callback stores the Gmail/Classroom refresh token in D1 and sets an HMAC-signed,
 session cookie for 30 days. Cloudflare Access is not used: Zero Trust now requires a payment
 method even on the free plan.
 
+The Google client stays in **Testing** mode, so Google expires its refresh token after 7 days.
+The Worker detects `invalid_grant`, the Mail screen shows a Reconnect banner, and
+`/auth/login?reconnect=1` forces a fresh consent and refresh token. Weekly reconnection is the
+accepted trade-off; publishing with restricted Gmail scopes would require a security assessment.
+
 Add both redirect URIs to the Google OAuth client (Web application):
 
 - `https://lazylife.rajdeepchanda07.workers.dev/auth/callback`
@@ -103,6 +108,19 @@ The Worker runs on UTC; `30 2 * * *` is 08:00 Asia/Kolkata.
 - [x] Cron handler writes `sync_state` locally
 - [x] `wrangler login`, remote D1, first deploy
 - [x] ntfy account token in production
-- [ ] Google redirect URI + first sign-in
+- [x] Google redirect URI + first sign-in
 - [ ] Deployed ntfy + heartbeat smoke test
 - [ ] S4 cron CPU measurement (`wrangler tail`)
+
+## Phase 2 status
+
+- [x] Gmail poll in the `*/10` cron: 14-day first backfill, 25 messages per run, cursor continues next run
+- [x] Rules classifier (`src/classify/rules.ts`): registrar/dean/exam/accounts/HOD senders and high-stakes keywords
+- [x] False-positive guards: sender rules only apply to JIIT domains, so `no-reply@accounts.google.com` is not urgent
+- [x] Priority-5 ntfy alert per urgent mail, deduped by `gmail:<id>`, retried if delivery fails
+- [x] `invalid_grant` detected, stored, and surfaced as a Reconnect action (Testing-mode tokens expire weekly)
+- [x] `/api/mail`, `/api/alerts`, `/api/sync/gmail`
+- [x] Mail screen with filters, Today urgent block, Settings sync status
+- [ ] Classroom assignments (Phase 3)
+- [ ] Attendance and exams (Phase 4)
+- [ ] Daily digest (Phase 5)
