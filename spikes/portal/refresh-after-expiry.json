@@ -1,0 +1,24 @@
+[
+  {
+    "label": "attendance expired token",
+    "status": 200,
+    "bytes": 362,
+    "body": "{\"status\":{\"responseStatus\":\"Success\",\"errors\":null,\"identifier\":null},\"response\":{\"client\":\"JIIT\",\"headerlist\":[{\"name\":\"RAJDEEP CHANDA\",\"stynumber\":1,\"branchdesc\":\"COMPUTER SCIENCE & ENGINEERING\",\"programdesc\":\"5 YEARS INTEGRATED M.TECH\"}],\"semlist\":[{\"registrationid\":\"JIRUM26040000001\",\"registrationdatefrom\":1782844200000,\"registrationcode\":\"2026ODDSEM\"}]}}"
+  },
+  {
+    "label": "refresh as RAJDEEP CHANDA",
+    "status": 200,
+    "bytes": 98,
+    "body": "{\"status\":{\"responseStatus\":\"Success\",\"errors\":null,\"identifier\":null},\"response\":{\"msg\":\"Error\"}}"
+  },
+  {
+    "label": "refresh as 2608030002",
+    "status": 200,
+    "bytes": 98,
+    "body": "{\"status\":{\"responseStatus\":\"Success\",\"errors\":null,\"identifier\":null},\"response\":{\"msg\":\"Error\"}}"
+  },
+  {
+    "label": "refresh result",
+    "newToken": false
+  }
+]

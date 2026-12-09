@@ -81,13 +81,13 @@ Measured over the first 4 weeks of use:
 | D4 | PWA Web Push is v2, not v1 | ntfy covers the "phone is closed" case on day one |
 | D5 | Gmail is the backbone | Classroom notification emails flow through it, so one integration covers two features |
 | D6 | Classroom API is optional | Owner confirmed Gmail fallback is acceptable |
-| D7 | Portal is a best-effort, fail-loud module | Unofficial API, unknown session lifetime |
+| D7 | Portal is a best-effort, fail-loud module | Unofficial API; server-side login impossible (audience check), so manual capture only |
 | D8 | No password storage | Non-negotiable |
 | D9 | Port 6011 reached from Cloudflare | Probe returned 200 from Mumbai |
 
 ## 9. Architecture
 
-One Cloudflare Worker serves the app and the API. Four cron triggers drive polling. One D1 database holds everything. One ntfy topic delivers alerts.
+One Cloudflare Worker serves the app and the API. Three cron triggers drive polling; the portal syncs on demand. One D1 database holds everything. One ntfy topic delivers alerts.
 
 ```
                     ┌──────────────────────────────┐
@@ -97,7 +97,7 @@ One Cloudflare Worker serves the app and the API. Four cron triggers drive polli
         ┌──────────────────────┼───────────────────────┐
         │                      │                       │
    ┌────▼─────┐          ┌─────▼──────┐          ┌─────▼──────┐
-   │  D1      │          │  Cron ×4   │          │  ntfy.sh   │
+   │  D1      │          │  Cron ×3   │          │  ntfy.sh   │
    │ (SQLite) │◄────────►│   jobs     │─────────►│  (push)    │
    └──────────┘          └─────┬──────┘          └────────────┘
                                │
@@ -109,14 +109,13 @@ One Cloudflare Worker serves the app and the API. Four cron triggers drive polli
         └───────────┘   └─────────────┘  └─────────────┘
 ```
 
-### 9.1 Four cron triggers, one handler
+### 9.1 Three cron triggers, one handler
 
-The free plan allows 5 cron triggers, so there is no reason to multiplex. Four triggers, each mapped to one job by `event.cron`:
+The free plan allows 5 cron triggers; v1 uses three. The portal gets no cron — it cannot be polled (§11.3), so it syncs on demand.
 
 ```
 */10 * * * *   gmail
 */30 * * * *   classroom
-0 2 * * *      portal        (07:30 IST)
 30 2 * * *     digest        (08:00 IST)
 ```
 
@@ -208,7 +207,10 @@ It never fails silently.
 The risky module, isolated in `src/portal/` behind one interface:
 
 ```ts
-interface PortalSession { token: string; cookies: string; expiresAt: number | null }
+interface PortalSession {
+  token: string; username: string; tokendate: string;
+  enrollmentno: string; instituteid: string
+}
 interface PortalClient {
   attendance(s: PortalSession): Promise<AttendanceRow[]>
   exams(s: PortalSession): Promise<ExamRow[]>
@@ -216,36 +218,56 @@ interface PortalClient {
 }
 ```
 
-Session acquisition is pluggable, because it is not yet known to be automatable:
+Session acquisition is **manual sync**, because neither server-side login nor refresh works:
 
-1. **`oauth-exchange` (best case).** Mint a Google access token for the college account
-   with `openid email profile`, POST it to the portal's login endpoint, see whether a
-   portal session comes back. This only works if the portal validates the token's email
-   rather than its audience. *Unverified — spike S2.*
-2. **`manual-capture` (fallback).** Owner logs into the portal once and hands the app the
-   session token/cookies via a copy-paste capture page. The app stores them in D1 and
-   shows "Portal connected · expires in N days". D1 has no encryption at rest; accepted
-   (R4).
-3. **`browser-host` (future).** Only if 1 and 2 both fail and portal data proves
-   essential: add a small always-on host with a headless browser. This breaks the
-   all-serverless property and is explicitly out of scope for v1.
+1. **`oauth-exchange` — tested and rejected.** The portal verifies the Google ID token's
+   audience against JIIT's own OAuth client (`395311773821-...`). Google will not mint
+   tokens for that client to anyone else, and our valid college-account ID token was
+   refused with `Invalid Login Token`. There is no server-side login path.
+2. **Password login — unavailable for students.** With Google login enabled, the portal
+   hides the username/password form for Student accounts. Only the Parent flow offers it.
+   A custom client would need the password plus a captcha, which D8 rules out.
+3. **Refresh — broken for SSO.** `refreshTokenRequest` returns `msg: "Error"` while the
+   token is valid and again after a 401. The SSO session died between 2.1h and 3.8h.
+4. **Manual sync — the only path.** The owner opens the portal in a browser, logs in with
+   Google, and taps a bookmarklet. It posts `token`, `username`, `tokendate`,
+   `enrollmentno`, `instituteid` to a secret Worker path. The Worker fetches attendance
+   and exams immediately, stores a snapshot in D1, and redirects back to the PWA.
+   No password, no cookies (the API trusts the Bearer token alone; captured cookies were
+   analytics only).
+5. **`browser-host` remains out of scope.** It would break the all-serverless property.
 
-If the session is dead, the portal job fails loudly: `sync_state.status='error'`, a
-red banner in the app, and one ntfy message — not one per retry.
+The bookmarklet is viable because the portal page sets no CSP and the session is only
+minutes old at sync time. The secret Worker path (like the ntfy topic) stops a stranger
+from overwriting the stored session. A sync that arrives with a dead token fails with
+"Session expired — log in again", never silently.
 
-**Attendance aggregation.** The portal's shape is unknown until S2, so both cases are
-handled:
+There is **no portal cron**. The attendance card shows "as of <date>", exact can-miss math
+for that snapshot, and a stale reminder after 7 days. Alerts fire at sync time when a
+subject has crossed the threshold; a chronic case gets the weekly reminder from the digest.
 
-- **Raw counts per component:** store each component row; the subject figure is
-  `Σattended / Σheld`; `canMiss` and `mustAttend` use that aggregate.
-- **Percentage only:** store `pct` with counts `NULL`. The UI shows the percentage and
-  `—` for can-miss, because a wrong number is worse than no number.
-- **Alerts** fire when the subject aggregate is below threshold **or** any single
-  component is. A lab at 60% is a real problem even when theory carries the average.
+**Attendance aggregation.** S2 resolved the shape:
+
+- `getstudentattendancedetail` returns one row per subject with `Lpercentage`,
+  `Tpercentage`, and `LTpercantage`.
+- `getstudentsubjectpersentage` returns every class for a subject/component with
+  `present: Present|Absent`. Counting those records gives exact held/attended per
+  component, including extra classes (the portal counts them too).
+- `canMiss`/`mustAttend` use the L+T aggregate; alerts fire when the aggregate is below
+  threshold **or** any single component is. A lab at 60% is a real problem even when
+  theory carries the average.
+
+**Exams.** The portal chain works (`getsemestercode-withstudentexamevents` →
+`getstudentexamevents` → `getstudent-examschedule`), but v1 does not depend on it:
+JIIT publishes the date sheet PDF publicly (`DS_End_TR_26_Odd_J62.pdf`) and
+`examcell@mail.jiit.ac.in` mails the announcement. The portal exam view is enrichment
+when a session happens to be alive, not an alert source.
 
 **Parsing:** responses are captured as fixtures during S2 and parsed defensively
-(`try/catch` per field, never throw on an unknown shape). Endpoint names already observed:
-`Stud_MyTimeTable`, `getExamCodes`, `GetStudentsExamcode`.
+(`try/catch` per field, never throw on an unknown shape). Observed endpoints:
+`getstudentInforegistrationforattendence`, `getstudentattendancedetail`,
+`getstudentsubjectpersentage`, `getstudent-examschedule`,
+`getsemestercode-withstudentexamevents`, `getstudentexamevents`.
 
 ### 11.4 Classifier
 
@@ -307,6 +329,11 @@ Random 24+ character topic (`lazylife-<random>`), treated as a password. Free ti
 topic reservation; the long name is the protection. Messages are cached on ntfy's servers
 for a few hours, which is another reason the payload carries no mail content.
 
+ntfy.sh's 250/day free quota is keyed to the publisher's IP for anonymous requests, and
+Cloudflare Workers share egress IPs — the Worker gets `429 daily message quota reached` even
+on a fresh topic. The Worker therefore publishes with a free ntfy.sh account access token
+(`NTFY_TOKEN`), which moves the quota to `user:<id>` instead of the shared IP.
+
 ### 12.2 Escalation
 
 - Urgent, unread after 30 min → one repeat at priority 5, then stop.
@@ -349,8 +376,8 @@ Notes:
 |---|---|---|---|
 | R1 | College Workspace blocks third-party OAuth | Medium | Confirmed order: OAuth, then Apps Script bridge, then mail forwarding. Spike S1 decides. |
 | R2 | Refresh token expires every 7 days (OAuth app in Testing) | Accepted | Owner accepted weekly re-consent. The app must detect `invalid_grant`, show a Reconnect action, and keep the heartbeat alarm. Production-unverified is optional polish, not a dependency. |
-| R3 | Portal session lifetime is short | High | Manual reconnect flow; if under ~3 days, portal data becomes link-outs and attendance moves to a weekly manual snapshot. Spike S2 measures. |
-| R4 | D1 has no encryption at rest for a stored portal token | Certain | Accept: single-user DB, access-gated app, token scoped to one portal. Documented, not hidden. |
+| R3 | Portal session lifetime is short | Certain | SSO session dies at 2–4h; refresh fails; student password login is hidden. Portal is manual-sync only, with a 7-day stale reminder. Accepted trade-off. |
+| R4 | D1 holds a portal token while a sync is in flight | Certain | Accept: single-user DB, access-gated app, token scoped to one portal and only minutes old. Discard after the sync. Documented, not hidden. |
 | R5 | 10 ms CPU exceeded while parsing | Medium | `fields` masks, 25-message cap, `wrangler tail` CPU checks in spike S4. Upgrade to $5 Workers if unavoidable. |
 | R6 | ntfy topic leaks | Low | 24+ char random name, no content in payload, rotate on spam. |
 | R7 | Portal API changes after a JIIT update | Certain eventually | Fail-loud module, fixtures, one-file parser, red banner. |
@@ -359,36 +386,42 @@ Notes:
 
 ### Spikes (week 1, before any product code)
 
-- **S1 — Google OAuth on the college account.** Consent screen with `gmail.readonly` +
-  Classroom scopes. Measure: does the admin block it? Does a refresh token survive past
-  7 days in Testing? Does Production-unverified work? Decide R1/R2.
-- **S2 — Portal session.** Capture the login exchange, replay it from a Worker, measure
-  token TTL and whether an access token from our own OAuth client is accepted. Capture
-  attendance and exam response fixtures.
-- **S3 — ntfy.** Send priority 5 to the phone, confirm pop-over, sound, action button.
+- **S1 — Google OAuth on the college account.** **PASSED.** All five scopes granted, no
+  admin block, refresh token issued, unattended refresh works, Gmail and Classroom return
+  real data.
+- **S2 — Portal session.** **DONE (manual sync).** Server-side login is impossible (audience
+  check); student password login is hidden; SSO refresh fails; session dies at 2–4h.
+  Attendance and exam shapes are known and fixtures captured. The portal is manual-sync
+  only, with no cron.
+- **S3 — ntfy.** **PASSED.** Priority 5 pop-over and FCM delivery with the app closed.
 - **S4 — Cron CPU.** Run a real Gmail poll in a cron, read `wrangler tail` CPU time.
 
 Spikes are throwaway. Keeping any of their code is a new request.
 
 ## 15. Auth and privacy
 
-- The app is gated by **Cloudflare Access** on the `workers.dev` hostname (free, one-time
-  PIN to the owner's email, session 1 month). No custom auth code.
-- Two paths are exempt from Access because a machine, not the owner, calls them:
-  `/oauth/callback` and `/hook/*`. Both are protected by an unguessable path segment plus a
-  signed token; `/hook/*` also verifies the ntfy action signature.
-- OAuth tokens and portal sessions live in D1, reachable only by the Worker.
+- The app is gated by **Google Sign-In** using the same OAuth client as Gmail, restricted to
+  the owner's college email (`ALLOWED_EMAIL`). The session is an HMAC-signed, HttpOnly cookie
+  (30 days, `SESSION_SECRET`). No password, no card, no extra identity provider.
+- **Cloudflare Access was rejected**: Zero Trust now requires a payment method even on the free
+  plan, which breaks the no-card constraint. The Google gate is the replacement.
+- `/auth/*`, `/oauth/*` and `/hook/*` are public because a machine or Google, not the owner,
+  calls them. `/hook/*` also requires its own secret. Every other path, and every `/api/*`
+  route except `/api/health`, requires the session.
+- OAuth refresh tokens live in D1 (`oauth` table), reachable only by the Worker.
+- The portal token is used in memory during a sync and not persisted — only the resulting
+  attendance/exam snapshot is stored.
 - No mail content is sent to ntfy. The only content leaving the Cloudflare account is the
   alert headline and a link.
-- Portal credentials are never stored; only a session token, revocable from the portal.
+- Portal credentials are never stored; the session token is minutes old and discarded after use.
 
 ## 16. Build phases
 
 - **Phase 0 — Spikes.** S1–S4. Gate: a written note on what worked.
-- **Phase 1 — Shell.** Worker + D1 + PWA shell + Access + `/api/health` + ntfy test + heartbeat.
+- **Phase 1 — Shell.** Worker + D1 + PWA shell + Google Sign-In gate + `/api/health` + ntfy test + heartbeat.
 - **Phase 2 — Mail.** OAuth, Gmail poll, classifier, Mail section, urgent alerts.
 - **Phase 3 — Classroom.** API path, then Gmail fallback, assignments list, deadline alerts.
-- **Phase 4 — Portal.** Attendance + exams, Today attendance card, fail-loud banner.
+- **Phase 4 — Portal (manual sync).** Bookmarklet capture, attendance snapshot + can-miss math, stale reminder, exam enrichment. No cron, no fail-loud background job.
 - **Phase 5 — Polish.** Digests, weekly summary, settings screen, PWA install prompt.
 - **Phase 6 (optional).** Web Push, R2 file archiving, LLM reclassification.
 
@@ -417,8 +450,10 @@ source.
 
 These are my decisions, not yours. Say if any is wrong.
 
-1. **Cloudflare Access with one-time PIN**, not custom auth or Google IdP.
-2. **Four cron triggers, one handler** — the free plan allows five.
+1. **Google Sign-In with the existing OAuth client**, not Cloudflare Access (Zero Trust now
+   requires a card) and not a custom password. The login also stores the Gmail/Classroom
+   refresh token.
+2. **Three cron triggers, one handler** — the free plan allows five; the portal is on-demand.
 3. **25 messages per Gmail run**, continuing next run if more are pending.
 4. **Classroom senders are fetched as full bodies**, parsed, then discarded. Everything
    else stays metadata-only.
@@ -428,7 +463,7 @@ These are my decisions, not yours. Say if any is wrong.
 8. **Attendance alerts fire on crossing, then weekly** — not daily.
 9. **Subject attendance = sum(attended)/sum(held)** across components; alert on any
    component below threshold. If only percentages exist, show `—` for can-miss.
-10. **Portal falls back to manual reconnect** rather than adding a VM.
+10. **Portal is manual-sync only**, no VM and no password storage. Attendance is exact at sync time, not continuously monitored.
 11. **Attendance threshold 0.75**, configurable per component.
 12. **Fee rule reads mail** in v1; portal fee summary is phase 4.
 13. **20 alerts/day cap** applies to priority ≤ 4 only.
