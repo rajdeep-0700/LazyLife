@@ -76,6 +76,18 @@ test('a new item due beyond 48 hours still alerts as new', () => {
   assert.equal(alert?.dedupe, 'assignment:classroom:1:new');
 });
 
+test('unknown submission state is disclosed in the deadline alert', () => {
+  const alert = classroomAlertFor(
+    work({ state: null, dueAt: now + 3 * hour }),
+    options({ known: true })
+  );
+  assert.deepEqual(alert, {
+    dedupe: 'assignment:classroom:1:due48',
+    title: 'Due in 48h - Quiz 2 (submission not tracked)',
+    dueSoon: true,
+  });
+});
+
 test('titles collapse whitespace before sending', () => {
   const alert = classroomAlertFor(
     work({ title: 'Unit   test\n tomorrow', dueAt: now + 3 * hour }),

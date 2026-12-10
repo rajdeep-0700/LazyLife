@@ -177,7 +177,7 @@ function submissionMeta(item: AssignmentItem): {
     case 'RECLAIMED_BY_STUDENT':
       return { text: 'Reclaimed', tone: 'warn' };
     default:
-      return { text: 'Not tracked', tone: 'muted' };
+      return { text: 'Submission not tracked', tone: 'muted' };
   }
 }
 
@@ -679,12 +679,13 @@ function Mail({
 
 function AssignmentCard({ item }: { item: AssignmentItem }): ReactNode {
   const done = isDone(item.state);
-  const due = dueMeta(item.due_at, done);
+  const unknown = item.state === null;
+  const due = dueMeta(item.due_at, done || unknown);
   const submission = submissionMeta(item);
 
   return (
     <article
-      className={`assignment card ${due.tone === 'danger' && !done ? 'assignment--overdue' : ''}`}
+      className={`assignment card ${due.tone === 'danger' && !done && !unknown ? 'assignment--overdue' : ''}`}
     >
       <div className="assignment-top">
         <h3 className="assignment-title">{item.title}</h3>

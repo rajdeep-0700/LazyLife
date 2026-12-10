@@ -124,7 +124,7 @@ The Worker runs on UTC; `30 2 * * *` is 08:00 Asia/Kolkata.
 - [x] `invalid_grant` detected, stored, and surfaced as a Reconnect action (Testing-mode tokens expire weekly)
 - [x] `/api/mail`, `/api/alerts`, `/api/sync/gmail`
 - [x] Mail screen with filters, Today urgent block, Settings sync status
-- [ ] Classroom assignments (Phase 3)
+- [x] Classroom assignments (Phase 3)
 - [ ] Attendance and exams (Phase 4)
 - [ ] Daily digest (Phase 5)
 
@@ -138,5 +138,8 @@ The Worker runs on UTC; `30 2 * * *` is 08:00 Asia/Kolkata.
 - [x] Classroom screen grouped by course, overdue in red, submission state, undated items collapsed
 - [x] Today next-7-days deadlines and Settings Classroom sync status
 - [x] Unit tests for due-time conversion and alert selection (`npm test`)
-- [ ] Gmail notification fallback (Path B)
-- [ ] Production classroom cron CPU measurement
+- [x] Gmail notification fallback (Path B): parses `New assignment` / `Due tomorrow` mail into the same `classroom:<id>` rows, stage-2 body fetch only for Classroom assignment senders
+- [x] Gmail rows never overwrite API rows (`WHERE assignments.source='gmail'`); API sync reclaims them with real submission state
+- [x] Email-sourced items show "Submission not tracked" and are never styled as red overdue
+- [x] Shared assignment alert helper so API and email sources use the same dedupe keys and "(submission not tracked)" wording
+- [x] Production classroom cron CPU measured: 22 ms CPU / 8.4 s wall at 10 courses, 90 coursework

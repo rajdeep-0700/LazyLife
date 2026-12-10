@@ -45,9 +45,10 @@ export function classroomAlertFor(
     work.dueAt > options.now &&
     work.dueAt <= options.now + DUE_SOON_MS
   ) {
+    const tracked = work.state === null ? ' (submission not tracked)' : '';
     return {
       dedupe: `assignment:${work.externalId}:due48`,
-      title: clean(`Due in 48h - ${work.title}`, 140),
+      title: clean(`Due in 48h - ${work.title}${tracked}`, 140),
       dueSoon: true,
     };
   }

@@ -1,3 +1,4 @@
+import { deliverAssignmentAlerts } from './assignment-alerts';
 import { classroomDueAt, type ClassroomDate, type ClassroomTime } from './classroom-time';
 import {
   classroomAlertFor,
@@ -390,37 +391,7 @@ export async function runClassroomJob(
       await env.DB.batch(upserts);
     }
 
-    const link = `${appUrl(env)}/#classroom`;
-    const pending = candidates
-      .sort((a, b) => Number(b.dueSoon) - Number(a.dueSoon))
-      .slice(0, MAX_ALERTS_PER_RUN)
-      .map(({ dedupe, title }) => ({ dedupe, title }));
-
-    if (pending.length > 0) {
-      const inserts = pending.map((item) =>
-        env.DB.prepare(
-          `INSERT OR IGNORE INTO alerts (id, dedupe_key, kind, title, body, link, priority, created_at)
-           VALUES (?, ?, 'classroom', ?, NULL, ?, 4, ?)`
-        ).bind(crypto.randomUUID(), item.dedupe, item.title, link, now)
-      );
-      const results = await env.DB.batch(inserts);
-
-      for (let index = 0; index < pending.length; index += 1) {
-        if ((results[index]?.meta.changes ?? 0) === 0) continue;
-        const ok = await deliverAlert(
-          env,
-          {
-            dedupe: pending[index].dedupe,
-            title: pending[index].title,
-            priority: 4,
-            tags: 'calendar',
-            link,
-          },
-          now
-        );
-        if (ok) inboxAlerts += 1;
-      }
-    }
+    inboxAlerts += await deliverAssignmentAlerts(env, candidates, now, MAX_ALERTS_PER_RUN);
 
     inboxAlerts += await retryUnsent(env, now);
 
