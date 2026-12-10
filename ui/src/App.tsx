@@ -263,11 +263,10 @@ function Icon({ name, size = 22 }: { name: IconName; size?: number }): ReactNode
   );
 }
 
-function ScreenHead({ title, lede }: { title: string; lede: string }): ReactNode {
+function ScreenHead({ title }: { title: string }): ReactNode {
   return (
     <header className="screen-head">
       <h1>{title}</h1>
-      <p className="lede">{lede}</p>
     </header>
   );
 }
@@ -444,7 +443,6 @@ function Today({
     <section className="screen">
       <p className="eyebrow">{dateLabel}</p>
       <h1 className="hero-title">{greeting}</h1>
-      <p className="lede">Mail, deadlines, attendance, and exams. One screen, no hunting.</p>
 
       <StatusCard health={health} error={healthError} onRetry={retry} />
 
@@ -569,7 +567,7 @@ function Mail({
 
   return (
     <section className="screen">
-      <ScreenHead title="Mail" lede="Sorted, but only when you need it." />
+      <ScreenHead title="Mail" />
 
       {mail.reconnect ? (
         <div className="banner banner--warn">
@@ -737,7 +735,7 @@ function Classroom({
 
   return (
     <section className="screen">
-      <ScreenHead title="Classroom" lede="Due dates, before they bite." />
+      <ScreenHead title="Classroom" />
 
       {assignments.reconnect ? (
         <div className="banner banner--warn">
@@ -846,7 +844,7 @@ function Classroom({
 function Attendance(): ReactNode {
   return (
     <section className="screen">
-      <ScreenHead title="Attendance" lede="Exact numbers, not guesses." />
+      <ScreenHead title="Attendance" />
       <div className="card prose">
         <h2>Why this is manual</h2>
         <p>
@@ -874,7 +872,7 @@ function Attendance(): ReactNode {
 function Exams(): ReactNode {
   return (
     <section className="screen">
-      <ScreenHead title="Exams" lede="Date sheets change. You should know." />
+      <ScreenHead title="Exams" />
       <Empty
         title="No schedule loaded yet"
         body="LazyLife will watch JIIT's public date sheets and examcell mail for new or changed exam dates."
@@ -953,7 +951,7 @@ function Settings({
 
   return (
     <section className="screen">
-      <ScreenHead title="Settings" lede="Connections, alerts, and the small print." />
+      <ScreenHead title="Settings" />
 
       <div className="card">
         <h2 className="card-title">Connections</h2>

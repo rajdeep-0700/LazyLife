@@ -211,17 +211,6 @@ a {
   line-height: 1.15;
 }
 
-.lede {
-  color: var(--ink-2);
-  font-size: 15.5px;
-  line-height: 1.5;
-  max-width: 40ch;
-}
-
-.screen-head .lede {
-  margin-top: 4px;
-}
-
 .screen-head {
   padding-bottom: 2px;
 }
