@@ -1281,3 +1281,37 @@ a {
   letter-spacing: -0.02em;
   font-variant-numeric: tabular-nums;
 }
+
+.snippet-details {
+  margin-top: 14px;
+  border-top: 1px solid var(--line);
+  padding-top: 10px;
+}
+
+.snippet-details summary {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink-2);
+  cursor: pointer;
+  list-style: none;
+}
+
+.snippet-details summary::-webkit-details-marker {
+  display: none;
+}
+
+.snippet-details summary::before {
+  content: '\25B8';
+  margin-right: 7px;
+  font-size: 11px;
+  color: var(--ink-3);
+}
+
+.snippet-details[open] summary::before {
+  content: '\25BE';
+}
+
+.portal-steps-hint {
+  margin-top: 10px;
+}
+

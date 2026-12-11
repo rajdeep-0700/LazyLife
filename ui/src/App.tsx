@@ -1401,26 +1401,33 @@ function Settings({
         <h2 className="card-title">Portal attendance</h2>
         <p className="card-copy">
           The portal keeps a Google session alive for only two to four hours and refuses to
-          refresh it, so this sync is manual. The snippet sends the session to this app once and
-          is discarded immediately — no password, no stored token.
+          refresh it, so this sync is manual. The bookmark hands that session to this app once and
+          it is discarded immediately — no password, no stored token.
         </p>
         <ol className="steps">
-          <li>Log in to the portal in a desktop browser.</li>
-          <li>
-            Open DevTools → Console. If Chrome blocks pasting, type <code>allow pasting</code> and
-            press Enter first.
-          </li>
-          <li>Paste the snippet below and press Enter.</li>
+          <li>Install the bookmark once, from a desktop browser.</li>
+          <li>Log in to the portal in that browser.</li>
+          <li>Click the bookmark while the portal tab is open.</li>
         </ol>
-        <pre className="snippet">{snippet ?? 'Loading snippet…'}</pre>
-        <button
-          type="button"
-          className="btn btn--ghost btn--wide"
-          onClick={() => void copySnippet()}
-          disabled={!snippet}
-        >
-          {copyState === 'copied' ? 'Copied' : 'Copy snippet'}
-        </button>
+        <a className="btn btn--wide" href="/portal/bookmarklet" target="_blank" rel="noreferrer">
+          Install the bookmark
+        </a>
+        <p className="hint portal-steps-hint">
+          Android Chrome can't run a bookmarklet, so the sync itself needs a laptop. Viewing
+          attendance on the phone is unaffected.
+        </p>
+        <details className="snippet-details">
+          <summary>Use the console instead</summary>
+          <pre className="snippet">{snippet ?? 'Loading snippet…'}</pre>
+          <button
+            type="button"
+            className="btn btn--ghost btn--wide"
+            onClick={() => void copySnippet()}
+            disabled={!snippet}
+          >
+            {copyState === 'copied' ? 'Copied' : 'Copy snippet'}
+          </button>
+        </details>
         {copyState === 'failed' ? (
           <p className="hint hint--warn">Copy failed — select the text manually.</p>
         ) : null}

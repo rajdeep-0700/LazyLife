@@ -2,9 +2,10 @@ import { runClassroomJob } from './classroom';
 import { runGmailJob } from './gmail';
 import { appUrl, publishNtfy } from './notify';
 import { isValidPortalPayload, parseThresholdPercent, readAttendanceSummary, runPortalHook, runAttendanceStaleNudge } from './portal';
+import { bookmarkletHref } from '../portal/snippet.ts';
 import type { Env, GoogleTokens, GoogleUser, Session } from './types';
 
-const VERSION = '0.3.0';
+const VERSION = '0.4.0';
 
 const JOBS: Record<string, string> = {
   '*/10 * * * *': 'gmail',
@@ -737,6 +738,10 @@ function portalSnippet(hookUrl: string): string {
   return [
     '(async () => {',
     `  const HOOK = '${hookUrl}';`,
+    "  if (!/(^|\\.)jiit\\.ac\\.in$/.test(location.hostname)) {",
+    "    alert('LazyLife: open the JIIT portal in this tab, then run this again.');",
+    '    return;',
+    '  }',
     '  const all = {};',
     "  for (const [label, store] of [['local', localStorage], ['session', sessionStorage]]) {",
     '    for (let i = 0; i < store.length; i += 1) {',
@@ -794,6 +799,104 @@ const HOOK_CORS: Record<string, string> = {
   'access-control-allow-methods': 'POST, OPTIONS',
   'access-control-allow-headers': 'content-type',
 };
+
+/**
+ * One-time install page for the bookmarklet. Deliberately plain HTML with no
+ * script of its own: our CSP blocks `javascript:` navigations on this origin,
+ * so the link must be dragged to the bookmarks bar rather than clicked here.
+ * Clicking it is a harmless no-op; running it belongs on the portal tab.
+ */
+function bookmarkletPage(snippet: string): Response {
+  const href = escapeHtml(bookmarkletHref(snippet));
+
+  return html(
+    `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Install the bookmark · LazyLife</title>
+<meta name="theme-color" content="#0f6b5c">
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg: #f6f5f1; --surface: #fff; --ink: #1c1f1d; --ink-2: #4d5550; --ink-3: #7b847e;
+    --line: #e3e1d9; --accent: #0f6b5c; --accent-ink: #fff; --warn-soft: #fbf2df; --warn: #7a5510;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #121513; --surface: #1b1f1c; --ink: #eef0ec; --ink-2: #b6bdb7;
+      --ink-3: #8a938c; --line: #2c322d; --accent: #5fc0aa; --accent-ink: #08201a;
+      --warn-soft: #33290f; --warn: #e8c576; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; min-height: 100dvh; padding: 24px 18px 40px; background: var(--bg);
+    color: var(--ink); font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    -webkit-font-smoothing: antialiased; line-height: 1.55; }
+  .wrap { max-width: 520px; margin: 0 auto; display: flex; flex-direction: column; gap: 16px; }
+  .brand { display: flex; align-items: center; gap: 10px; }
+  .mark { display: grid; place-items: center; width: 28px; height: 28px; border-radius: 8px;
+    background: var(--accent); color: var(--accent-ink); font-size: 11px; font-weight: 700; }
+  .brand-name { font-size: 15px; font-weight: 650; letter-spacing: -0.01em; }
+  .card { background: var(--surface); border: 1px solid var(--line); border-radius: 16px; padding: 20px; }
+  h1 { font-size: 22px; letter-spacing: -0.02em; margin: 0 0 6px; }
+  h2 { font-size: 13px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--ink-3);
+    margin: 20px 0 8px; }
+  p { margin: 0; color: var(--ink-2); font-size: 14px; }
+  ol { margin: 0; padding-left: 20px; color: var(--ink-2); font-size: 14px; }
+  ol li + li { margin-top: 6px; }
+  .bm { display: inline-flex; align-items: center; gap: 8px; margin: 4px 0 10px; padding: 12px 20px;
+    border-radius: 12px; background: var(--accent); color: var(--accent-ink); font-weight: 650;
+    font-size: 15px; text-decoration: none; cursor: grab; }
+  .bm:active { cursor: grabbing; }
+  .note { font-size: 13px; color: var(--ink-3); }
+  ol + .note { margin-top: 10px; }
+  .warn { background: var(--warn-soft); color: var(--warn); border-radius: 12px; padding: 12px 14px;
+    font-size: 13px; line-height: 1.5; }
+  details { border-top: 1px solid var(--line); margin-top: 18px; padding-top: 12px; }
+  summary { font-size: 13px; font-weight: 600; color: var(--ink-2); cursor: pointer; }
+  textarea { width: 100%; margin-top: 10px; padding: 10px; border-radius: 10px; border: 1px solid var(--line);
+    background: var(--bg); color: var(--ink-2); font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 11px; line-height: 1.5; resize: vertical; }
+  a.back { font-size: 13px; color: var(--accent); text-decoration: none; align-self: flex-start; }
+</style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="brand"><span class="mark">LL</span><span class="brand-name">LazyLife</span></div>
+
+    <div class="card">
+      <h1>One-click attendance</h1>
+      <p>The portal only trusts a session that lives in your own browser for two to four hours, so
+      LazyLife cannot fetch attendance on its own. This bookmark hands the live session over once.
+      The session is used in memory and discarded; only the attendance numbers are stored.</p>
+
+      <h2>Desktop browser</h2>
+      <a class="bm" href="${href}" draggable="true">LazyLife attendance</a>
+      <ol>
+        <li>Drag the button above onto your bookmarks bar.</li>
+        <li>Log in to the portal in this browser.</li>
+        <li>Click the bookmark while the portal tab is open.</li>
+      </ol>
+      <p class="note">Do not click it here — this page blocks it on purpose. It works on the portal tab.</p>
+
+      <h2>Android</h2>
+      <p class="warn">Chrome on Android cannot save or run a bookmarklet, so the sync step needs a
+      desktop browser. Viewing attendance on the phone works normally. A Chromium fork that keeps
+      <code>javascript:</code> bookmarks can also run it, if you already use one.</p>
+
+      <details>
+        <summary>Prefer the console?</summary>
+        <p class="note">Paste this into DevTools on the portal tab instead of using the bookmark.</p>
+        <textarea readonly rows="8" spellcheck="false">${escapeHtml(snippet)}</textarea>
+      </details>
+    </div>
+
+    <a class="back" href="/">Back to LazyLife</a>
+  </div>
+</body>
+</html>`
+  );
+}
 
 async function readHookBody(request: Request): Promise<unknown> {
   const raw = await request.text();
@@ -969,6 +1072,24 @@ export default {
     if (path.startsWith('/hook/')) {
       if (path.startsWith('/hook/portal/')) return handlePortalHook(request, env);
       return json({ error: 'not_implemented' }, 501);
+    }
+
+    if (path === '/portal/bookmarklet') {
+      if (request.method !== 'GET') {
+        return json({ error: 'method_not_allowed' }, 405, { allow: 'GET' });
+      }
+      const session = await readSession(request, env);
+      if (!session) return redirect('/login');
+      if (!env.PORTAL_HOOK_SECRET) {
+        return html(
+          '<!doctype html><meta charset="utf-8"><title>Setup needed · LazyLife</title>' +
+            '<p>PORTAL_HOOK_SECRET is not set. Add it with ' +
+            '<code>wrangler secret put PORTAL_HOOK_SECRET</code>, then reload.</p>',
+          500
+        );
+      }
+      const hook = `${appUrl(env, request)}/hook/portal/${encodeURIComponent(env.PORTAL_HOOK_SECRET)}`;
+      return bookmarkletPage(portalSnippet(hook));
     }
 
     if (path === '/api/health') {
