@@ -1056,7 +1056,7 @@ function Attendance({
       {attendance.capturedAt === null && !attendance.error ? (
         <Empty
           title="No snapshot yet"
-          body="The portal cannot be polled safely. Open it on a desktop browser, log in, and run the one-line snippet from Settings — it sends the session to this app once and discards it."
+          body="The portal cannot be polled safely. Install the bookmark from Settings on a desktop browser, log in to the portal, and click it — the session is sent once and discarded."
           action={
             <a
               className="btn btn--ghost"
