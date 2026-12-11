@@ -10,3 +10,4 @@ dist/
 .dev.vars
 .ntfy-token
 .ntfy-token.txt
+spikes/portal/fixtures/

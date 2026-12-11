@@ -63,6 +63,42 @@ type AssignmentData = {
   reconnect: boolean;
 };
 
+type AttendanceComponent = {
+  component: string;
+  attended: number;
+  held: number;
+  pct: number | null;
+};
+
+type AttendanceWeakComponent = {
+  component: string;
+  pct: number | null;
+  mustAttend: number;
+};
+
+type AttendanceSubject = {
+  code: string;
+  name: string;
+  aggregateLabel: string;
+  attended: number;
+  held: number;
+  pct: number | null;
+  canMiss: number;
+  mustAttend: number;
+  below: boolean;
+  weak: AttendanceWeakComponent[];
+  components: AttendanceComponent[];
+};
+
+type AttendanceData = {
+  loading: boolean;
+  error: string | null;
+  capturedAt: number | null;
+  threshold: number;
+  subjects: AttendanceSubject[];
+  sync: MailSync | null;
+};
+
 type IconName =
   | 'home'
   | 'mail'
@@ -114,6 +150,23 @@ function timeAgo(timestamp: number): string {
   const days = Math.round(hours / 24);
   if (days < 7) return `${days}d ago`;
   return new Intl.DateTimeFormat('en-IN', { day: 'numeric', month: 'short' }).format(timestamp);
+}
+
+/** 0.7495 -> "74.9%", 0.75 -> "75%". Null means no classes held yet. */
+function formatPct(pct: number | null): string {
+  if (pct === null || !Number.isFinite(pct)) return '—';
+  const value = pct * 100;
+  return Number.isInteger(value) ? `${value}%` : `${value.toFixed(1)}%`;
+}
+
+function asOf(timestamp: number): string {
+  return new Intl.DateTimeFormat('en-IN', {
+    timeZone: IST,
+    day: 'numeric',
+    month: 'short',
+    hour: 'numeric',
+    minute: '2-digit',
+  }).format(timestamp);
 }
 
 function senderLabel(item: MailItem): string {
@@ -391,6 +444,7 @@ function Today({
   go,
   mail,
   assignments,
+  attendance,
 }: {
   health: Health | null;
   healthError: string | null;
@@ -398,6 +452,7 @@ function Today({
   go: (screen: Screen) => void;
   mail: MailData;
   assignments: AssignmentData;
+  attendance: AttendanceData;
 }): ReactNode {
   const now = new Date();
   const dateLabel = new Intl.DateTimeFormat('en-IN', {
@@ -438,6 +493,29 @@ function Today({
             : assignments.items.length > 0
               ? 'Nothing due this week.'
               : 'No assignments yet.';
+
+  const worst = attendance.subjects[0] ?? null;
+  const belowCount = attendance.subjects.filter((subject) => subject.below).length;
+  const attendanceDetail =
+    attendance.loading && attendance.capturedAt === null
+      ? 'Loading portal snapshot…'
+      : attendance.error
+        ? 'Could not load attendance.'
+        : attendance.capturedAt === null
+          ? 'Sync once from a portal tab.'
+          : worst
+            ? `${worst.name} ${formatPct(worst.pct)}${
+                worst.below
+                  ? worst.mustAttend > 0
+                    ? ` · attend ${worst.mustAttend} in a row`
+                    : worst.weak.length > 0
+                      ? ` · ${worst.weak.map((weak) => weak.component).join(' & ')} low`
+                      : ' · below threshold'
+                  : ` · can miss ${worst.canMiss}`
+              }`
+            : 'No classes recorded yet.';
+  const attendanceMeta =
+    belowCount > 0 ? `${belowCount} below` : attendance.capturedAt === null ? 'Open' : 'OK';
 
   return (
     <section className="screen">
@@ -513,8 +591,8 @@ function Today({
         <SectionCard
           icon="chart"
           title="Attendance"
-          detail="Exact can-miss counts after a portal sync."
-          meta="Later"
+          detail={attendanceDetail}
+          meta={attendanceMeta}
           onClick={() => go('attendance')}
         />
         <SectionCard
@@ -528,16 +606,16 @@ function Today({
 
       <div className="card setup">
         <div className="setup-head">
-          <span className="pill">Phase 3</span>
-          <span className="setup-step">3 of 6</span>
+          <span className="pill">Phase 4</span>
+          <span className="setup-step">4 of 6</span>
         </div>
-        <p className="setup-title">Mail and classwork are live.</p>
+        <p className="setup-title">Mail, classwork, and attendance.</p>
         <p className="setup-copy">
-          Gmail is polled every ten minutes and Classroom every thirty. Priority-5 mail and
-          priority-4 deadline alerts land on your phone before you have to look.
+          Gmail is polled every ten minutes and Classroom every thirty. Attendance comes from one
+          manual portal sync, because the portal session dies in hours and cannot be refreshed.
         </p>
         <div className="progress" aria-hidden="true">
-          <span className="progress-fill progress-fill--p3" />
+          <span className="progress-fill progress-fill--p4" />
         </div>
       </div>
     </section>
@@ -841,30 +919,182 @@ function Classroom({
   );
 }
 
-function Attendance(): ReactNode {
+function AttendanceCard({
+  subject,
+  threshold,
+}: {
+  subject: AttendanceSubject;
+  threshold: number;
+}): ReactNode {
+  const pct = subject.pct ?? 0;
+  const weakText = subject.weak
+    .map(
+      (component) =>
+        `${component.component} at ${formatPct(component.pct)} (${component.mustAttend} ${component.component} in a row)`
+    )
+    .join(', ');
+  const advice =
+    subject.held === 0
+      ? 'No classes held yet.'
+      : subject.mustAttend > 0
+        ? `Aggregate is below ${formatPct(threshold)}: attend ${subject.mustAttend} in a row.${
+            weakText ? ` Also low — ${weakText}.` : ''
+          }`
+        : subject.weak.length > 0
+          ? `Aggregate is fine, but ${weakText}.`
+          : subject.canMiss > 0
+            ? `You can miss ${subject.canMiss} ${subject.canMiss === 1 ? 'class' : 'classes'} and stay at ${formatPct(threshold)}.`
+            : 'No room to miss a class right now.';
+
+  return (
+    <article className={`card att ${subject.below ? 'att--below' : ''}`}>
+      <div className="att-head">
+        <div className="att-id">
+          <h2 className="att-name">{subject.name}</h2>
+          <span className="att-code">
+            {subject.code}
+            {subject.aggregateLabel ? ` · ${subject.aggregateLabel}` : ''}
+          </span>
+        </div>
+        <span className={`att-pct ${subject.below ? 'att-pct--below' : ''}`}>
+          {formatPct(subject.pct)}
+        </span>
+      </div>
+
+      <div className="att-bar" aria-hidden="true">
+        <span
+          className={`att-fill ${subject.below ? 'att-fill--below' : ''}`}
+          style={{ width: `${Math.min(100, Math.max(0, pct * 100))}%` }}
+        />
+      </div>
+
+      <p className="att-advice">{advice}</p>
+
+      {subject.components.length > 1 ? (
+        <ul className="att-parts">
+          {subject.components.map((component) => (
+            <li
+              key={component.component}
+              className={
+                subject.weak.some((weak) => weak.component === component.component)
+                  ? 'att-part--weak'
+                  : ''
+              }
+            >
+              <span className="att-part-label">{component.component}</span>
+              <span className="att-part-pct">{formatPct(component.pct)}</span>
+              <span className="att-part-count">
+                {component.attended}/{component.held}
+              </span>
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <p className="att-counts">
+          {subject.attended} of {subject.held} attended
+        </p>
+      )}
+    </article>
+  );
+}
+
+function Attendance({
+  attendance,
+  onRefresh,
+  refreshing,
+}: {
+  attendance: AttendanceData;
+  onRefresh: () => void;
+  refreshing: boolean;
+}): ReactNode {
+  const staleDays =
+    attendance.capturedAt === null
+      ? null
+      : Math.floor((Date.now() - attendance.capturedAt) / 86400000);
+  const stale = staleDays !== null && staleDays >= 7;
+  const below = attendance.subjects.filter((subject) => subject.below);
+
   return (
     <section className="screen">
       <ScreenHead title="Attendance" />
-      <div className="card prose">
-        <h2>Why this is manual</h2>
-        <p>
-          The portal keeps a Google session alive for only two to four hours, and it refuses
-          to refresh it. There is no honest way to poll it from a server.
+
+      {attendance.capturedAt !== null ? (
+        <div className="sync-bar card">
+          <div className="sync-copy">
+            <span className={`pill ${stale ? 'pill--warn' : 'pill--muted'}`}>
+              <span className="dot" /> {stale ? 'Stale snapshot' : 'Portal snapshot'}
+            </span>
+            <span className="sync-text">
+              As of {asOf(attendance.capturedAt)} · threshold {formatPct(attendance.threshold)}
+            </span>
+          </div>
+          <button
+            type="button"
+            className="btn btn--ghost"
+            onClick={onRefresh}
+            disabled={refreshing}
+          >
+            {refreshing ? 'Refreshing…' : 'Refresh'}
+          </button>
+        </div>
+      ) : null}
+
+      {stale && staleDays !== null ? (
+        <div className="banner banner--warn">
+          <div>
+            <p className="banner-title">This snapshot is {staleDays} days old.</p>
+            <p className="banner-copy">
+              The portal session only lives a few hours, so sync again from a logged-in portal tab.
+              Steps are in Settings.
+            </p>
+          </div>
+        </div>
+      ) : null}
+
+      {attendance.error ? <p className="hint hint--warn">{attendance.error}</p> : null}
+
+      {attendance.capturedAt === null && !attendance.error ? (
+        <Empty
+          title="No snapshot yet"
+          body="The portal cannot be polled safely. Open it on a desktop browser, log in, and run the one-line snippet from Settings — it sends the session to this app once and discards it."
+          action={
+            <a
+              className="btn btn--ghost"
+              href="https://webportal.jiit.ac.in:6011/studentportal/"
+              target="_blank"
+              rel="noreferrer"
+            >
+              Open the portal <Icon name="link" size={16} />
+            </a>
+          }
+        />
+      ) : null}
+
+      {below.length > 0 ? (
+        <p className="hint hint--warn">
+          {below.length} {below.length === 1 ? 'subject is' : 'subjects are'} below{' '}
+          {formatPct(attendance.threshold)}.
         </p>
-        <p>
-          So LazyLife will sync on demand: log into the portal, tap one bookmark, and the
-          Worker fetches every class and computes how many you can still miss.
-        </p>
-        <p className="muted">The sync flow arrives in Phase 4.</p>
-      </div>
-      <a
-        className="btn btn--wide"
-        href="https://webportal.jiit.ac.in:6011/studentportal/"
-        target="_blank"
-        rel="noreferrer"
-      >
-        Open the portal <Icon name="link" size={16} />
-      </a>
+      ) : attendance.capturedAt !== null ? (
+        <p className="hint hint--ok">Every subject is at or above {formatPct(attendance.threshold)}.</p>
+      ) : null}
+
+      {attendance.subjects.length > 0 ? (
+        <div className="stack">
+          {attendance.subjects.map((subject) => (
+            <AttendanceCard
+              key={subject.code}
+              subject={subject}
+              threshold={attendance.threshold}
+            />
+          ))}
+        </div>
+      ) : null}
+
+      <p className="hint">
+        Counts come from the portal's own per-class records, including extra and makeup classes.
+        LazyLife never guesses or averages.
+      </p>
     </section>
   );
 }
@@ -898,6 +1128,8 @@ function Settings({
   email,
   mail,
   assignments,
+  attendance,
+  onAttendanceSaved,
 }: {
   health: Health | null;
   healthError: string | null;
@@ -905,9 +1137,16 @@ function Settings({
   email: string | null;
   mail: MailData;
   assignments: AssignmentData;
+  attendance: AttendanceData;
+  onAttendanceSaved: () => void;
 }): ReactNode {
   const [sending, setSending] = useState(false);
   const [test, setTest] = useState<{ ok: boolean; text: string } | null>(null);
+  const [snippet, setSnippet] = useState<string | null>(null);
+  const [copyState, setCopyState] = useState<'idle' | 'copied' | 'failed'>('idle');
+  const [target, setTarget] = useState(() => Math.round(attendance.threshold * 100));
+  const [savingTarget, setSavingTarget] = useState(false);
+  const [targetMessage, setTargetMessage] = useState<string | null>(null);
 
   const classroomStatus = assignments.reconnect
     ? 'Reconnect needed'
@@ -926,6 +1165,85 @@ function Settings({
       : assignments.sync?.status === 'ok'
         ? 'ok'
         : 'muted';
+
+  const portalStatus =
+    attendance.sync?.status === 'ok'
+      ? 'Synced'
+      : attendance.sync?.status === 'expired'
+        ? 'Session expired'
+        : attendance.sync?.status
+          ? 'Error'
+          : attendance.capturedAt
+            ? 'Snapshot stored'
+            : 'Not synced';
+  const portalTone =
+    attendance.sync?.status === 'ok' ? 'ok' : attendance.sync ? 'warn' : 'muted';
+
+  useEffect(() => {
+    let alive = true;
+    void (async () => {
+      try {
+        const response = await fetch('/api/portal/bookmarklet', {
+          headers: { accept: 'application/json' },
+        });
+        if (response.status === 401) {
+          window.location.assign('/login');
+          return;
+        }
+        const body = (await response.json()) as { ok?: boolean; snippet?: string };
+        if (alive && body.ok && body.snippet) setSnippet(body.snippet);
+      } catch {
+        // The status rows already show whether the API is reachable.
+      }
+    })();
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    setTarget(Math.round(attendance.threshold * 100));
+  }, [attendance.threshold]);
+
+  async function copySnippet(): Promise<void> {
+    if (!snippet) return;
+    try {
+      await navigator.clipboard.writeText(snippet);
+      setCopyState('copied');
+    } catch {
+      setCopyState('failed');
+    }
+  }
+
+  async function saveTarget(): Promise<void> {
+    setSavingTarget(true);
+    setTargetMessage(null);
+    try {
+      const response = await fetch('/api/settings/attendance-threshold', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ percent: target }),
+      });
+      if (response.status === 401) {
+        window.location.assign('/login');
+        return;
+      }
+      const body = (await response.json()) as { ok?: boolean; error?: string };
+      if (body.ok) {
+        setTargetMessage(`Target saved at ${target}%.`);
+        onAttendanceSaved();
+      } else {
+        setTargetMessage(body.error ?? 'Could not save the target.');
+      }
+    } catch {
+      setTargetMessage('Could not reach the API.');
+    } finally {
+      setSavingTarget(false);
+    }
+  }
+
+  const savedTarget = Math.round(attendance.threshold * 100);
+  const targetDirty = target !== savedTarget;
 
   async function sendTest(): Promise<void> {
     setSending(true);
@@ -987,7 +1305,22 @@ function Settings({
         {assignments.items.some((item) => item.source === 'gmail') ? (
           <Row label="Classroom source" value="Email fallback" tone="warn" />
         ) : null}
-        <Row label="Portal" value="Manual sync" />
+        <Row label="Portal" value={portalStatus} tone={portalTone} />
+        <Row
+          label="Last portal sync"
+          value={
+            attendance.sync?.last_success_at
+              ? timeAgo(attendance.sync.last_success_at)
+              : attendance.capturedAt
+                ? asOf(attendance.capturedAt)
+                : '—'
+          }
+        />
+        <Row
+          label="Attendance threshold"
+          value={formatPct(attendance.threshold)}
+          tone="muted"
+        />
         <Row
           label="Alerts"
           value={health?.config.ntfy ? 'Configured' : 'Not configured'}
@@ -1031,6 +1364,77 @@ function Settings({
       </div>
 
       <div className="card">
+        <h2 className="card-title">Attendance target</h2>
+        <p className="card-copy">
+          Every "can miss" count, "must attend" number, and threshold alert uses this target.
+          JIIT's debarment line is 75%; set higher if you want a buffer.
+        </p>
+        <div className="target-row">
+          <input
+            className="target-slider"
+            type="range"
+            min={50}
+            max={100}
+            step={1}
+            value={target}
+            aria-label="Attendance target percentage"
+            onChange={(event) => setTarget(Number(event.target.value))}
+          />
+          <output className="target-value">{target}%</output>
+        </div>
+        {targetDirty ? (
+          <button
+            type="button"
+            className="btn btn--wide"
+            onClick={() => void saveTarget()}
+            disabled={savingTarget}
+          >
+            {savingTarget ? 'Saving…' : `Save ${target}% target`}
+          </button>
+        ) : (
+          <p className="hint">Using {savedTarget}% right now.</p>
+        )}
+        {targetMessage ? <p className="hint hint--warn">{targetMessage}</p> : null}
+      </div>
+
+      <div className="card">
+        <h2 className="card-title">Portal attendance</h2>
+        <p className="card-copy">
+          The portal keeps a Google session alive for only two to four hours and refuses to
+          refresh it, so this sync is manual. The snippet sends the session to this app once and
+          is discarded immediately — no password, no stored token.
+        </p>
+        <ol className="steps">
+          <li>Log in to the portal in a desktop browser.</li>
+          <li>
+            Open DevTools → Console. If Chrome blocks pasting, type <code>allow pasting</code> and
+            press Enter first.
+          </li>
+          <li>Paste the snippet below and press Enter.</li>
+        </ol>
+        <pre className="snippet">{snippet ?? 'Loading snippet…'}</pre>
+        <button
+          type="button"
+          className="btn btn--ghost btn--wide"
+          onClick={() => void copySnippet()}
+          disabled={!snippet}
+        >
+          {copyState === 'copied' ? 'Copied' : 'Copy snippet'}
+        </button>
+        {copyState === 'failed' ? (
+          <p className="hint hint--warn">Copy failed — select the text manually.</p>
+        ) : null}
+        <a
+          className="btn btn--wide portal-open"
+          href="https://webportal.jiit.ac.in:6011/studentportal/"
+          target="_blank"
+          rel="noreferrer"
+        >
+          Open the portal <Icon name="link" size={16} />
+        </a>
+      </div>
+
+      <div className="card">
         <h2 className="card-title">About</h2>
         <Row label="Version" value={health?.version ? `v${health.version}` : '—'} />
         <Row label="Timezone" value="Asia/Kolkata" />
@@ -1062,6 +1466,15 @@ export default function App(): ReactNode {
     sync: null,
     reconnect: false,
   });
+  const [attendance, setAttendance] = useState<AttendanceData>({
+    loading: true,
+    error: null,
+    capturedAt: null,
+    threshold: 0.75,
+    subjects: [],
+    sync: null,
+  });
+  const [refreshingAttendance, setRefreshingAttendance] = useState(false);
   const [syncing, setSyncing] = useState(false);
   const [syncingClassroom, setSyncingClassroom] = useState(false);
 
@@ -1155,6 +1568,50 @@ export default function App(): ReactNode {
     }
   }
 
+  async function loadAttendance(): Promise<void> {
+    setAttendance((previous) => ({ ...previous, loading: true, error: null }));
+    try {
+      const response = await fetch('/api/attendance', {
+        headers: { accept: 'application/json' },
+      });
+      if (response.status === 401) {
+        window.location.assign('/login');
+        return;
+      }
+      const body = (await response.json()) as {
+        ok?: boolean;
+        capturedAt?: number | null;
+        threshold?: number;
+        subjects?: AttendanceSubject[];
+        sync?: MailSync | null;
+        error?: string;
+      };
+      setAttendance({
+        loading: false,
+        error: response.ok ? null : body.error ?? `Attendance request failed (${response.status}).`,
+        capturedAt: body.capturedAt ?? null,
+        threshold: body.threshold ?? 0.75,
+        subjects: body.subjects ?? [],
+        sync: body.sync ?? null,
+      });
+    } catch {
+      setAttendance((previous) => ({
+        ...previous,
+        loading: false,
+        error: 'Could not reach the API.',
+      }));
+    }
+  }
+
+  async function refreshAttendance(): Promise<void> {
+    setRefreshingAttendance(true);
+    try {
+      await loadAttendance();
+    } finally {
+      setRefreshingAttendance(false);
+    }
+  }
+
   async function syncNow(): Promise<void> {
     setSyncing(true);
     try {
@@ -1192,6 +1649,7 @@ export default function App(): ReactNode {
     void loadSession();
     void loadMail();
     void loadAssignments();
+    void loadAttendance();
   }, []);
 
   useEffect(() => {
@@ -1224,7 +1682,13 @@ export default function App(): ReactNode {
           />
         );
       case 'attendance':
-        return <Attendance />;
+        return (
+          <Attendance
+            attendance={attendance}
+            onRefresh={() => void refreshAttendance()}
+            refreshing={refreshingAttendance}
+          />
+        );
       case 'exams':
         return <Exams />;
       case 'settings':
@@ -1236,6 +1700,8 @@ export default function App(): ReactNode {
             email={email}
             mail={mail}
             assignments={assignments}
+            attendance={attendance}
+            onAttendanceSaved={() => void refreshAttendance()}
           />
         );
       case 'today':
@@ -1248,6 +1714,7 @@ export default function App(): ReactNode {
             go={go}
             mail={mail}
             assignments={assignments}
+            attendance={attendance}
           />
         );
     }

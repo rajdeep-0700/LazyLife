@@ -11,6 +11,7 @@ export interface Env {
   GOOGLE_CLIENT_SECRET?: string;
   ALLOWED_EMAIL?: string;
   SESSION_SECRET?: string;
+  PORTAL_HOOK_SECRET?: string;
 }
 
 export type Session = {

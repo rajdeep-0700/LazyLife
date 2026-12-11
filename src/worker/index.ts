@@ -1,6 +1,7 @@
 import { runClassroomJob } from './classroom';
 import { runGmailJob } from './gmail';
 import { appUrl, publishNtfy } from './notify';
+import { isValidPortalPayload, parseThresholdPercent, readAttendanceSummary, runPortalHook, runAttendanceStaleNudge } from './portal';
 import type { Env, GoogleTokens, GoogleUser, Session } from './types';
 
 const VERSION = '0.3.0';
@@ -636,8 +637,67 @@ async function handleApi(request: Request, env: Env, session: Session): Promise<
     return json({ ok: true, items: rows.results ?? [], sync: sync ?? null, reconnect });
   }
 
-  if (path === '/api/sync/classroom') {
+  if (path === '/api/attendance') {
+    if (request.method !== 'GET') {
+      return json({ error: 'method_not_allowed' }, 405, { allow: 'GET' });
+    }
+
+    const summary = await readAttendanceSummary(env);
+    const sync = await env.DB.prepare(
+      'SELECT status, last_run_at, last_success_at, error FROM sync_state WHERE job = ?'
+    )
+      .bind('portal')
+      .first<{
+        status: string;
+        last_run_at: number | null;
+        last_success_at: number | null;
+        error: string | null;
+      }>();
+
+    return json({ ok: true, ...summary, sync: sync ?? null });
+  }
+
+  if (path === '/api/settings/attendance-threshold') {
     if (request.method !== 'POST') {
+      return json({ error: 'method_not_allowed' }, 405, { allow: 'POST' });
+    }
+
+    let percent: unknown = null;
+    try {
+      const body = (await request.json()) as { percent?: unknown };
+      percent = body?.percent;
+    } catch {
+      percent = null;
+    }
+
+    const threshold = parseThresholdPercent(percent);
+    if (threshold === null) {
+      return json({ ok: false, error: 'invalid_threshold' }, 400);
+    }
+
+    await env.DB.prepare(
+      `INSERT INTO settings (key, value) VALUES ('attendance_threshold', ?)
+       ON CONFLICT(key) DO UPDATE SET value = excluded.value`
+    )
+      .bind(String(threshold))
+      .run();
+
+    return json({ ok: true, threshold });
+  }
+
+  if (path === '/api/portal/bookmarklet') {
+    if (request.method !== 'GET') {
+      return json({ error: 'method_not_allowed' }, 405, { allow: 'GET' });
+    }
+    if (!env.PORTAL_HOOK_SECRET) {
+      return json({ ok: false, error: 'portal_secret_missing' }, 400);
+    }
+
+    const hook = `${appUrl(env, request)}/hook/portal/${encodeURIComponent(env.PORTAL_HOOK_SECRET)}`;
+    return json({ ok: true, hook, snippet: portalSnippet(hook) });
+  }
+
+  if (path === '/api/sync/classroom') {    if (request.method !== 'POST') {
       return json({ error: 'method_not_allowed' }, 405, { allow: 'POST' });
     }
 
@@ -667,6 +727,185 @@ async function handleApi(request: Request, env: Env, session: Session): Promise<
   }
 
   return json({ error: 'not_found' }, 404);
+}
+
+/**
+ * The one-tap capture script for a logged-in portal tab. Built server-side so
+ * the hook URL (and its secret) never has to be typed or stored on the client.
+ */
+function portalSnippet(hookUrl: string): string {
+  return [
+    '(async () => {',
+    `  const HOOK = '${hookUrl}';`,
+    '  const all = {};',
+    "  for (const [label, store] of [['local', localStorage], ['session', sessionStorage]]) {",
+    '    for (let i = 0; i < store.length; i += 1) {',
+    '      const key = store.key(i);',
+    "      all[label + ':' + key] = store.getItem(key) || '';",
+    '    }',
+    '  }',
+    '  let best = null;',
+    '  for (const value of Object.values(all)) {',
+    '    const match = value.match(/eyJ[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+/);',
+    '    if (!match) continue;',
+    '    let exp = 0;',
+    '    try {',
+    "      const part = match[0].split('.')[1].replace(/-/g, '+').replace(/_/g, '/');",
+    "      const padded = part + '='.repeat((4 - (part.length % 4)) % 4);",
+    '      exp = JSON.parse(atob(padded)).exp || 0;',
+    '    } catch (error) { exp = 0; }',
+    '    if (!best || exp > best.exp) best = { token: match[0], exp };',
+    '  }',
+    "  if (!best) { alert('LazyLife: no portal token found. Log in to the portal first.'); return; }",
+    "  const instituteid = sessionStorage.getItem('instituteid') || localStorage.getItem('instituteid') || '';",
+    "  if (!instituteid) { alert('LazyLife: portal institute id missing.'); return; }",
+    '  try {',
+    '    const response = await fetch(HOOK, {',
+    "      method: 'POST',",
+    "      headers: { 'content-type': 'text/plain' },",
+    '      body: JSON.stringify({ token: best.token, instituteid }),',
+    '    });',
+    '    const data = await response.json().catch(() => ({}));',
+    "    alert(data.ok ? 'LazyLife: attendance saved (' + data.subjects + ' subjects).' : 'LazyLife: ' + (data.error || 'sync failed'));",
+    '  } catch (error) {',
+    '    // The portal CSP can block cross-origin fetch; fall back to a form POST',
+    '    // that lands on the result page in a new tab.',
+    "    const form = document.createElement('form');",
+    "    form.method = 'POST';",
+    '    form.action = HOOK;',
+    "    form.target = '_blank';",
+    '    for (const [name, value] of Object.entries({ token: best.token, instituteid })) {',
+    "      const input = document.createElement('input');",
+    "      input.type = 'hidden';",
+    '      input.name = name;',
+    '      input.value = value;',
+    '      form.appendChild(input);',
+    '    }',
+    '    document.body.appendChild(form);',
+    '    form.submit();',
+    '    form.remove();',
+    '  }',
+    '})();',
+  ].join('\n');
+}
+
+const HOOK_CORS: Record<string, string> = {
+  'access-control-allow-origin': '*',
+  'access-control-allow-methods': 'POST, OPTIONS',
+  'access-control-allow-headers': 'content-type',
+};
+
+async function readHookBody(request: Request): Promise<unknown> {
+  const raw = await request.text();
+  if (!raw) return null;
+  const type = (request.headers.get('content-type') ?? '').toLowerCase();
+  if (type.includes('application/x-www-form-urlencoded')) {
+    return Object.fromEntries(new URLSearchParams(raw));
+  }
+  try {
+    return JSON.parse(raw);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * JSON result for a fetch call, small HTML result for a plain form POST
+ * fallback (used if the portal's CSP blocks cross-origin fetch).
+ */
+function portalHookResponse(
+  request: Request,
+  env: Env,
+  status: number,
+  body: { ok: boolean; error?: string; subjects?: number; alerts?: number }
+): Response {
+  const wantsHtml = (request.headers.get('accept') ?? '').includes('text/html');
+  if (!wantsHtml) {
+    return json(body, status, HOOK_CORS);
+  }
+
+  const link = `${appUrl(env, request)}/#attendance`;
+  const ok = body.ok;
+  const heading = ok ? 'Attendance synced' : 'Portal sync failed';
+  const detail = ok
+    ? `${body.subjects ?? 0} subjects saved${body.alerts ? `, ${body.alerts} alert${body.alerts === 1 ? '' : 's'} sent` : ''}.`
+    : body.error === 'invalid_payload'
+      ? 'The bookmarklet sent an unexpected payload.'
+      : `${body.error ?? 'Unknown error'}. Log into the portal again and re-run the bookmarklet.`;
+
+  return html(
+    `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>${heading} · LazyLife</title>
+<style>
+  body { margin: 0; min-height: 100dvh; display: grid; place-items: center; padding: 24px;
+    background: #f6f5f1; color: #1c1f1d;
+    font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  .card { width: 100%; max-width: 380px; background: #fff; border: 1px solid #e3e1d9;
+    border-radius: 18px; padding: 24px; }
+  h1 { font-size: 21px; letter-spacing: -0.02em; margin: 0 0 8px; }
+  p { color: #4d5550; line-height: 1.55; margin: 0 0 18px; font-size: 14.5px; }
+  a { display: inline-flex; min-height: 44px; align-items: center; padding: 0 16px;
+    border-radius: 12px; background: #0f6b5c; color: #fff; text-decoration: none;
+    font-size: 14.5px; font-weight: 600; }
+</style>
+</head>
+<body>
+  <main class="card">
+    <h1>${heading}</h1>
+    <p>${escapeHtml(detail)}</p>
+    <a href="${escapeHtml(link)}">Open LazyLife</a>
+  </main>
+</body>
+</html>`,
+    status
+  );
+}
+
+async function handlePortalHook(request: Request, env: Env): Promise<Response> {
+  if (!env.PORTAL_HOOK_SECRET) return json({ error: 'not_found' }, 404);
+
+  if (request.method === 'OPTIONS') {
+    return new Response(null, {
+      status: 204,
+      headers: { ...SECURITY_HEADERS, ...HOOK_CORS },
+    });
+  }
+  if (request.method !== 'POST') {
+    return json({ error: 'method_not_allowed' }, 405, { allow: 'POST', ...HOOK_CORS });
+  }
+
+  let secret = '';
+  try {
+    secret = decodeURIComponent(new URL(request.url).pathname.slice('/hook/portal/'.length));
+  } catch {
+    return json({ error: 'not_found' }, 404);
+  }
+  if (!timingSafeEqual(secret, env.PORTAL_HOOK_SECRET)) {
+    return json({ error: 'not_found' }, 404);
+  }
+
+  let payload: unknown = null;
+  try {
+    payload = await readHookBody(request);
+  } catch {
+    payload = null;
+  }
+  if (!isValidPortalPayload(payload)) {
+    return portalHookResponse(request, env, 400, { ok: false, error: 'invalid_payload' });
+  }
+
+  const result = await runPortalHook(env, payload, Date.now());
+  const status = result.status === 'ok' ? 200 : result.status === 'expired' ? 401 : 502;
+  return portalHookResponse(request, env, status, {
+    ok: result.status === 'ok',
+    error: result.error,
+    subjects: result.subjects,
+    alerts: result.alerts,
+  });
 }
 
 function isPublicAsset(path: string): boolean {
@@ -728,6 +967,7 @@ export default {
     }
 
     if (path.startsWith('/hook/')) {
+      if (path.startsWith('/hook/portal/')) return handlePortalHook(request, env);
       return json({ error: 'not_implemented' }, 501);
     }
 
@@ -766,6 +1006,19 @@ export default {
       } else if (job === 'classroom') {
         const result = await runClassroomJob(env, now);
         console.log(JSON.stringify({ event: 'classroom-run', ...result }));
+      } else if (job === 'digest') {
+        const nudges = await runAttendanceStaleNudge(env, now);
+        await env.DB.prepare(
+          `INSERT INTO sync_state (job, last_run_at, last_success_at, status)
+           VALUES (?, ?, ?, 'ok')
+           ON CONFLICT(job) DO UPDATE SET
+             last_run_at = excluded.last_run_at,
+             last_success_at = excluded.last_success_at,
+             status = excluded.status`
+        )
+          .bind(job, now, now)
+          .run();
+        console.log(JSON.stringify({ event: 'digest-run', nudges }));
       } else {
         await env.DB.prepare(
           `INSERT INTO sync_state (job, last_run_at, status)

@@ -1084,3 +1084,200 @@ a {
   grid-row: 1 / span 2;
   align-self: center;
 }
+
+/* ---------- attendance ---------- */
+
+.progress-fill--p4 {
+  width: 67%;
+}
+
+.att {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.att--below {
+  border-color: color-mix(in srgb, var(--danger) 32%, var(--line));
+}
+
+.att-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.att-id {
+  min-width: 0;
+}
+
+.att-name {
+  font-size: 15.5px;
+  font-weight: 650;
+  letter-spacing: -0.01em;
+  line-height: 1.3;
+}
+
+.att-code {
+  display: block;
+  margin-top: 2px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--ink-3);
+  font-variant-numeric: tabular-nums;
+}
+
+.att-pct {
+  font-size: 21px;
+  font-weight: 680;
+  letter-spacing: -0.02em;
+  color: var(--accent);
+  font-variant-numeric: tabular-nums;
+  flex: none;
+}
+
+.att-pct--below {
+  color: var(--danger);
+}
+
+.att-bar {
+  height: 7px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--ink) 10%, transparent);
+  overflow: hidden;
+}
+
+.att-fill {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--accent);
+}
+
+.att-fill--below {
+  background: var(--danger);
+}
+
+.att-advice {
+  font-size: 13.5px;
+  line-height: 1.5;
+  color: var(--ink-2);
+}
+
+.att-parts {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0;
+  padding: 8px 0 0;
+  border-top: 1px solid var(--line);
+  list-style: none;
+}
+
+.att-parts li {
+  display: grid;
+  grid-template-columns: 20px 1fr auto;
+  gap: 8px;
+  align-items: baseline;
+  font-size: 12.5px;
+}
+
+.att-part-label {
+  font-weight: 650;
+  color: var(--ink-3);
+}
+
+.att-part-pct {
+  color: var(--ink-2);
+  font-variant-numeric: tabular-nums;
+}
+
+.att-part-count {
+  color: var(--ink-3);
+  font-variant-numeric: tabular-nums;
+}
+
+.att-counts {
+  font-size: 12.5px;
+  color: var(--ink-3);
+  font-variant-numeric: tabular-nums;
+}
+
+/* ---------- portal sync instructions ---------- */
+
+.steps {
+  margin: 12px 0;
+  padding-left: 20px;
+  color: var(--ink-2);
+  font-size: 13.5px;
+  line-height: 1.6;
+}
+
+.steps li + li {
+  margin-top: 4px;
+}
+
+.steps code {
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  padding: 1px 5px;
+  font-size: 12px;
+}
+
+.snippet {
+  margin: 0;
+  max-height: 220px;
+  overflow: auto;
+  padding: 12px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: var(--surface-2);
+  color: var(--ink-2);
+  font-size: 11px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.snippet + .btn {
+  margin-top: 10px;
+}
+
+.snippet + .btn + .btn {
+  margin-top: 10px;
+}
+
+.portal-open {
+  margin-top: 10px;
+}
+
+.att-parts li.att-part--weak .att-part-label,
+.att-parts li.att-part--weak .att-part-pct {
+  color: var(--danger);
+}
+
+/* ---------- attendance target slider ---------- */
+
+.target-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 14px 0;
+}
+
+.target-slider {
+  flex: 1;
+  min-width: 0;
+  accent-color: var(--accent);
+}
+
+.target-value {
+  min-width: 52px;
+  text-align: right;
+  font-size: 18px;
+  font-weight: 680;
+  letter-spacing: -0.02em;
+  font-variant-numeric: tabular-nums;
+}

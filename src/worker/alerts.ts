@@ -1,4 +1,4 @@
-import { publishNtfy } from './notify';
+import { publishNtfy } from './notify.ts';
 import type { Env } from './types';
 
 export type AlertDelivery = {

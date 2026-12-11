@@ -9,7 +9,8 @@
     "noEmit": true,
     "skipLibCheck": true,
     "isolatedModules": true,
+    "allowImportingTsExtensions": true,
     "resolveJsonModule": true
   },
-  "include": ["src/worker", "src/classify"]
+  "include": ["src/worker", "src/classify", "src/portal"]
 }
