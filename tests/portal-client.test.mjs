@@ -150,3 +150,55 @@ test('a failed percentage call aborts the whole fetch', async () => {
     return true;
   });
 });
+
+test('the portal own words reach the caller, with the step that failed', async () => {
+  const { post } = fakePost({
+    '/StudentClassAttendance/getstudentInforegistrationforattendence': () => ({
+      status: 200,
+      json: {
+        status: { responseStatus: 'Failure', errors: ['Institute is not valid'] },
+        response: null,
+      },
+    }),
+  });
+
+  await assert.rejects(fetchAttendance(input, post), (error) => {
+    assert.equal(error.code, 'failed', 'an invalid institute is not an expired session');
+    assert.match(error.message, /Institute is not valid/);
+    assert.match(error.message, /info/);
+    return true;
+  });
+});
+
+test('errors sent as objects still surface as text', async () => {
+  const { post } = fakePost({
+    '/StudentClassAttendance/getstudentInforegistrationforattendence': () => ({
+      status: 200,
+      json: {
+        status: { responseStatus: 'Failure', errors: [{ message: 'Registration not found' }] },
+        response: null,
+      },
+    }),
+  });
+
+  await assert.rejects(fetchAttendance(input, post), (error) => {
+    assert.match(error.message, /Registration not found/);
+    return true;
+  });
+});
+
+test('a failed detail step names that step', async () => {
+  const { post } = fakePost({
+    '/StudentClassAttendance/getstudentInforegistrationforattendence': () => info,
+    '/StudentClassAttendance/getstudentattendancedetail': () => ({
+      status: 200,
+      json: { status: { responseStatus: 'Failure', errors: [] }, response: null },
+    }),
+  });
+
+  await assert.rejects(fetchAttendance(input, post), (error) => {
+    assert.match(error.message, /detail/);
+    assert.match(error.message, /portal status "Failure"/);
+    return true;
+  });
+});

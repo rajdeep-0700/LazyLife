@@ -73,34 +73,61 @@ function text(value: unknown): string {
   return typeof value === 'string' ? value.trim() : '';
 }
 
-function responseStatus(json: unknown): { ok: boolean; errors: string[] } {
-  if (!isRecord(json) || !isRecord(json.status)) return { ok: false, errors: [] };
+function responseStatus(json: unknown): { ok: boolean; status: string; errors: string[] } {
+  if (!isRecord(json) || !isRecord(json.status)) {
+    return { ok: false, status: '', errors: [] };
+  }
   const ok = json.status.responseStatus === 'Success';
   const raw = json.status.errors;
-  const errors = Array.isArray(raw)
-    ? raw.filter((entry): entry is string => typeof entry === 'string')
-    : [];
-  return { ok, errors };
+  const list = Array.isArray(raw) ? raw : raw == null ? [] : [raw];
+  return {
+    ok,
+    status: text(json.status.responseStatus),
+    errors: list.map(toMessage).filter(Boolean),
+  };
 }
 
-const EXPIRED_HINT = /token|expired|session|login|unauthor|forbidden|invalid/i;
+/** The portal sometimes sends objects instead of strings in `errors`. */
+function toMessage(entry: unknown): string {
+  if (typeof entry === 'string') return entry.trim();
+  if (isRecord(entry)) {
+    for (const key of ['message', 'errorMessage', 'description', 'error']) {
+      const value = entry[key];
+      if (typeof value === 'string' && value.trim()) return value.trim();
+    }
+    try {
+      return JSON.stringify(entry).slice(0, 120);
+    } catch {
+      return '';
+    }
+  }
+  return '';
+}
 
-function toPortalError(response: PortalResponse): PortalError {
+// Deliberately narrow: a bare "invalid" would misread "Invalid institute" as an
+// expired session and tell the user to log in again for no reason.
+const EXPIRED_HINT = /token|expired|session|log\s*-?\s*in|logon|unauthori[sz]ed|forbidden/i;
+
+function toPortalError(response: PortalResponse, label: string): PortalError {
   if (response.status === 401 || response.status === 403) {
-    return new PortalError('expired', 'The portal session expired');
+    return new PortalError('expired', `The portal session expired (${label})`);
   }
-  const { errors } = responseStatus(response.json);
-  const hint = errors.join(' ');
-  if (EXPIRED_HINT.test(hint)) {
-    return new PortalError('expired', 'The portal session expired');
+  const { status, errors } = responseStatus(response.json);
+  if (EXPIRED_HINT.test([status, ...errors].join(' '))) {
+    return new PortalError('expired', `The portal session expired (${label})`);
   }
-  return new PortalError('failed', 'The portal rejected the request');
+  const detail = errors.length
+    ? ` — ${errors.join('; ').slice(0, 180)}`
+    : status
+      ? ` — portal status "${status}"`
+      : '';
+  return new PortalError('failed', `The portal rejected the ${label} step${detail}`);
 }
 
 function requireOk(response: PortalResponse, label: string): Record<string, unknown> {
   const { ok } = responseStatus(response.json);
   if (response.status === 401 || response.status === 403 || !ok) {
-    throw toPortalError(response);
+    throw toPortalError(response, label);
   }
   if (!isRecord(response.json) || !isRecord(response.json.response)) {
     throw new PortalError('failed', `The portal ${label} response was unreadable`);
