@@ -5,7 +5,7 @@ import { isValidPortalPayload, parseThresholdPercent, readAttendanceSummary, run
 import { bookmarkletHref, portalSnippet } from '../portal/snippet.ts';
 import type { Env, GoogleTokens, GoogleUser, Session } from './types';
 
-const VERSION = '0.4.1';
+const VERSION = '0.4.2';
 
 const JOBS: Record<string, string> = {
   '*/10 * * * *': 'gmail',

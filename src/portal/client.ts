@@ -61,7 +61,14 @@ export type PortalPost = (
 export type PortalBundle = {
   info: unknown;
   detail: unknown;
-  /** Raw percentage response keyed by the component id that was asked for. */
+  /**
+   * Raw percentage response keyed by `subjectid|componentid`.
+   *
+   * The portal's `Lsubjectcomponentid` identifies the component *type* across
+   * the whole semester (`JISCP...001` is every subject's lecture), so the
+   * subject id is part of the key. Keying by component alone made every theory
+   * subject show the same counts.
+   */
   percentages: Record<string, unknown>;
 };
 
@@ -87,12 +94,23 @@ export function bundlePost(bundle: PortalBundle): PortalPost {
     if (route.endsWith('/getstudentsubjectpersentage')) {
       const list = body.cmpidkey;
       const first = Array.isArray(list) ? list[0] : null;
-      const key =
+      const componentid =
         isRecord(first) && typeof first.subjectcomponentid === 'string'
           ? first.subjectcomponentid
           : '';
-      if (!key || !(key in bundle.percentages)) {
-        return failedPortalResponse(`The portal tab did not capture component ${key || '(unknown)'}`);
+      const subjectid = typeof body.subjectid === 'string' ? body.subjectid : '';
+      const key = `${subjectid}|${componentid}`;
+      if (!componentid || !(key in bundle.percentages)) {
+        // Before subject ids were part of the key, every theory subject shared
+        // one response. Say so instead of failing with a key that looks valid.
+        if (!Object.keys(bundle.percentages).some((name) => name.includes('|'))) {
+          return failedPortalResponse(
+            'The bookmarklet is out of date. Reinstall it from Settings.'
+          );
+        }
+        return failedPortalResponse(
+          `The portal tab did not capture subject ${subjectid || '(unknown)'} component ${componentid || '(unknown)'}`
+        );
       }
       return { status: 200, json: bundle.percentages[key] };
     }

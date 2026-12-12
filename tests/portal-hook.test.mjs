@@ -34,7 +34,7 @@ const percentageJson = (present, absent) =>
 const bundle = {
   info: infoJson,
   detail: detailJson([]),
-  percentages: { '10': percentageJson(7, 3) },
+  percentages: { '1|10': percentageJson(7, 3) },
 };
 
 /**
@@ -255,7 +255,7 @@ test('a bundle from the portal tab is parsed without touching the network', asyn
     {
       info: infoJson,
       detail: detailJson([physicsSubject]),
-      percentages: { '10': percentageJson(7, 3) },
+      percentages: { '1|10': percentageJson(7, 3) },
     },
     now
   );
@@ -268,16 +268,60 @@ test('a bundle from the portal tab is parsed without touching the network', asyn
   assert.deepEqual(inserted[0].binds.slice(1, 6), ['26PHY101', 'Physics-1', 'L', 7, 10]);
 });
 
+test('two subjects sharing a component id keep their own counts', async () => {
+  const db = makeDb();
+  const second = {
+    ...physicsSubject,
+    subjectid: '2',
+    subjectcode: 'Maths-1',
+    individualsubjectcode: '26MA101',
+  };
+
+  const result = await runPortalHook(
+    { DB: db },
+    {
+      info: infoJson,
+      detail: detailJson([physicsSubject, second]),
+      percentages: { '1|10': percentageJson(7, 3), '2|10': percentageJson(3, 1) },
+    },
+    now
+  );
+
+  assert.equal(result.subjects, 2);
+
+  const rows = db.log.filter((entry) => /^INSERT INTO attendance/i.test(entry.sql));
+  const byCode = new Map(rows.map((row) => [row.binds[1], row.binds]));
+  assert.deepEqual([byCode.get('26PHY101')[4], byCode.get('26PHY101')[5]], [7, 10]);
+  assert.deepEqual([byCode.get('26MA101')[4], byCode.get('26MA101')[5]], [3, 4]);
+});
+
 test('a bundle missing a component response fails without writing rows', async () => {
   const db = makeDb();
   const result = await runPortalHook(
     { DB: db },
-    { info: infoJson, detail: detailJson([physicsSubject]), percentages: { '99': percentageJson(1, 0) } },
+    { info: infoJson, detail: detailJson([physicsSubject]), percentages: { '1|99': percentageJson(1, 0) } },
     now
   );
 
   assert.equal(result.status, 'failed');
   assert.match(result.error, /component 10/);
+  assert.equal(db.log.filter((entry) => /^INSERT INTO attendance/i.test(entry.sql)).length, 0);
+});
+
+test('a bundle keyed without subject ids is called out as an old bookmark', async () => {
+  const db = makeDb();
+  const result = await runPortalHook(
+    { DB: db },
+    {
+      info: infoJson,
+      detail: detailJson([physicsSubject]),
+      percentages: { '10': percentageJson(7, 3) },
+    },
+    now
+  );
+
+  assert.equal(result.status, 'failed');
+  assert.match(result.error, /out of date/);
   assert.equal(db.log.filter((entry) => /^INSERT INTO attendance/i.test(entry.sql)).length, 0);
 });
 

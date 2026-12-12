@@ -103,7 +103,9 @@ export function portalSnippet(hookUrl: string): string {
     "      for (const field of ['Lsubjectcomponentid', 'Tsubjectcomponentid', 'Psubjectcomponentid']) {",
     '        const componentid = subject[field];',
     '        if (!componentid) continue;',
-    "        percentages[componentid] = await call('/StudentClassAttendance/getstudentsubjectpersentage', {",
+    // Component ids identify the component type, not one subject, so the
+    // subject id has to be part of the key or every theory subject collides.
+    "        percentages[String(subject.subjectid || '') + '|' + componentid] = await call('/StudentClassAttendance/getstudentsubjectpersentage', {",
     '          instituteid,',
     '          subjectid: subject.subjectid,',
     '          registrationid: sem.registrationid,',

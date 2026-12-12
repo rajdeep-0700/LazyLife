@@ -62,6 +62,11 @@ const portalOk = (response) => ({
   body: { status: { responseStatus: 'Success' }, response },
 });
 
+const records = (present, absent) => [
+  ...Array.from({ length: present }, () => ({ present: 'Present', classtype: 'Regular' })),
+  ...Array.from({ length: absent }, () => ({ present: 'Absent', classtype: 'Regular' })),
+];
+
 /**
  * Run the generated snippet with a stub portal.
  *
@@ -72,7 +77,9 @@ async function runSnippet({
   session = {},
   local = {},
   hostname = 'webportal.jiit.ac.in',
-  percentage = portalOk({ studentAttdsummarylist: [{ present: 'Present', classtype: 'Regular' }] }),
+  subjects = [SUBJECT],
+  percentageFor = () =>
+    portalOk({ studentAttdsummarylist: records(1, 0) }).body,
 } = {}) {
   const calls = [];
   const alerts = [];
@@ -99,9 +106,9 @@ async function runSnippet({
         semlist: [{ registrationid: 'REG1', registrationcode: '2026ODDSEM' }],
       }).body;
     } else if (url.endsWith('/getstudentattendancedetail')) {
-      json = portalOk({ studentattendancelist: [SUBJECT] }).body;
+      json = portalOk({ studentattendancelist: subjects }).body;
     } else {
-      json = percentage.body;
+      json = percentageFor(body);
     }
 
     return {
@@ -155,7 +162,7 @@ test('the newest token is used in the tab and only attendance leaves it', async 
   assert.deepEqual(Object.keys(hookBody).sort(), ['detail', 'info', 'percentages']);
   assert.equal(hookBody.info.status.responseStatus, 'Success');
   assert.equal(hookBody.detail.response.studentattendancelist[0].subjectid, '1');
-  assert.ok(hookBody.percentages['10'], 'percentage keyed by the component id that was asked for');
+  assert.ok(hookBody.percentages['1|10'], 'percentage keyed by subject and component');
   assert.equal(JSON.stringify(hookBody).includes(newest), false);
   assert.equal(JSON.stringify(hookBody).includes('instituteid'), false);
 });
@@ -182,17 +189,38 @@ test('an institute id buried in a JSON blob is still found', async () => {
   assert.equal(calls[0].body.instituteid, '77');
 });
 
+test('subjects that share a component id keep separate responses', async () => {
+  const now = Math.floor(Date.now() / 1000);
+  const second = {
+    ...SUBJECT,
+    subjectid: '2',
+    subjectcode: 'Maths-1',
+    individualsubjectcode: '26MA101',
+  };
+
+  const { hookBody } = await runSnippet({
+    session: { Token: jwt(now + 3600), instituteid: '1' },
+    subjects: [SUBJECT, second],
+    percentageFor: (body) =>
+      portalOk({
+        studentAttdsummarylist: body.subjectid === '1' ? records(7, 3) : records(2, 0),
+      }).body,
+  });
+
+  assert.ok(hookBody.percentages['1|10'], 'first subject');
+  assert.ok(hookBody.percentages['2|10'], 'second subject with the same component id');
+  assert.equal(hookBody.percentages['1|10'].response.studentAttdsummarylist.length, 10);
+  assert.equal(hookBody.percentages['2|10'].response.studentAttdsummarylist.length, 2);
+});
+
 test('a portal rejection names the step and the portal error', async () => {
   const now = Math.floor(Date.now() / 1000);
   const { alerts, hookBody } = await runSnippet({
     session: { Token: jwt(now + 3600), instituteid: '1' },
-    percentage: {
-      status: 200,
-      body: {
-        status: { responseStatus: 'Failure', errors: ['Institute is not valid'] },
-        response: null,
-      },
-    },
+    percentageFor: () => ({
+      status: { responseStatus: 'Failure', errors: ['Institute is not valid'] },
+      response: null,
+    }),
   });
 
   assert.match(alerts[0], /getstudentsubjectpersentage/);
