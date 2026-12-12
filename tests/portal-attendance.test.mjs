@@ -91,9 +91,27 @@ test('no held classes produce a null percentage and no counts', () => {
   assert.equal(mustAttend({ attended: 0, held: 0 }, 0.75), 0);
 });
 
-test('extra and makeup classes count toward held and attended', () => {
+test('extra classes are ignored like the portal does, makeup classes count', () => {
   assert.deepEqual(
     countRecords([rec('Present', 'Extra'), rec('Absent', 'Makup'), rec('Present', 'Regular')]),
-    { attended: 2, held: 3 }
+    { attended: 1, held: 2 }
   );
+  assert.deepEqual(
+    countRecords([rec('Absent', 'Extra'), rec('Absent', 'Extra'), rec('Present', 'Regular')]),
+    { attended: 1, held: 1 }
+  );
+  assert.deepEqual(countRecords([{ present: 'Present' }]), { attended: 1, held: 1 });
+});
+
+test('the captured CI111 lecture counts 32/41, matching the portal', () => {
+  // 44 rows: 40 Regular (32 present), 3 Extra (absent), 1 Makup (absent).
+  // The portal shows 78% for this component, which is 32/41, so Extra is out.
+  const rows = [
+    ...Array.from({ length: 32 }, () => rec('Present', 'Regular')),
+    ...Array.from({ length: 8 }, () => rec('Absent', 'Regular')),
+    ...Array.from({ length: 3 }, () => rec('Absent', 'Extra')),
+    rec('Absent', 'Makup'),
+  ];
+  assert.equal(rows.length, 44);
+  assert.deepEqual(countRecords(rows), { attended: 32, held: 41 });
 });

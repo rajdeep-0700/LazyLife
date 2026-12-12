@@ -509,7 +509,10 @@ function Today({
               : 'No assignments yet.';
 
   const worst = attendance.subjects[0] ?? null;
-  const belowCount = attendance.subjects.filter((subject) => subject.below).length;
+  const belowCount = attendance.subjects.filter((subject) => subject.mustAttend > 0).length;
+  const atRiskCount = attendance.subjects.filter(
+    (subject) => subject.mustAttend === 0 && subject.weak.length > 0
+  ).length;
   const attendanceDetail =
     attendance.loading && attendance.capturedAt === null
       ? 'Loading portal snapshot…'
@@ -529,7 +532,13 @@ function Today({
               }`
             : 'No classes recorded yet.';
   const attendanceMeta =
-    belowCount > 0 ? `${belowCount} below` : attendance.capturedAt === null ? 'Open' : 'OK';
+    belowCount > 0
+      ? `${belowCount} below`
+      : atRiskCount > 0
+        ? `${atRiskCount} at risk`
+        : attendance.capturedAt === null
+          ? 'Open'
+          : 'OK';
 
   return (
     <section className="screen">
@@ -941,6 +950,12 @@ function AttendanceCard({
   threshold: number;
 }): ReactNode {
   const pct = subject.pct ?? 0;
+  // `below` is true when the aggregate or any component is low. Only the
+  // aggregate decides eligibility, so a weak component gets its own amber
+  // state instead of the same red as a failing subject.
+  const aggregateBelow = subject.mustAttend > 0;
+  const componentLow = !aggregateBelow && subject.weak.length > 0;
+  const state = aggregateBelow ? 'below' : componentLow ? 'weak' : '';
   const weakText = subject.weak
     .map(
       (component) =>
@@ -961,7 +976,7 @@ function AttendanceCard({
             : 'No room to miss a class right now.';
 
   return (
-    <article className={`card att ${subject.below ? 'att--below' : ''}`}>
+    <article className={`card att ${state ? `att--${state}` : ''}`}>
       <div className="att-head">
         <div className="att-id">
           <h2 className="att-name">{subject.name}</h2>
@@ -970,14 +985,14 @@ function AttendanceCard({
             {subject.aggregateLabel ? ` · ${subject.aggregateLabel}` : ''}
           </span>
         </div>
-        <span className={`att-pct ${subject.below ? 'att-pct--below' : ''}`}>
+        <span className={`att-pct ${state ? `att-pct--${state}` : ''}`}>
           {formatPct(subject.pct)}
         </span>
       </div>
 
       <div className="att-bar" aria-hidden="true">
         <span
-          className={`att-fill ${subject.below ? 'att-fill--below' : ''}`}
+          className={`att-fill ${state ? `att-fill--${state}` : ''}`}
           style={{ width: `${Math.min(100, Math.max(0, pct * 100))}%` }}
         />
       </div>
@@ -1028,7 +1043,13 @@ function Attendance({
       ? null
       : Math.floor((Date.now() - attendance.capturedAt) / 86400000);
   const stale = staleDays !== null && staleDays >= 7;
-  const below = attendance.subjects.filter((subject) => subject.below);
+  // Eligibility is the aggregate; a low component is a warning, not a failing
+  // subject. Keep them apart so the headline stops claiming 0-below subjects
+  // are "below the threshold".
+  const below = attendance.subjects.filter((subject) => subject.mustAttend > 0);
+  const componentLow = attendance.subjects.filter(
+    (subject) => subject.mustAttend === 0 && subject.weak.length > 0
+  );
 
   return (
     <section className="screen">
@@ -1109,6 +1130,16 @@ function Attendance({
         <p className="hint hint--warn">
           {below.length} {below.length === 1 ? 'subject is' : 'subjects are'} below{' '}
           {formatPct(attendance.threshold)}.
+          {componentLow.length > 0
+            ? ` ${componentLow.length} more ${
+                componentLow.length === 1 ? 'has' : 'have'
+              } a component below it.`
+            : ''}
+        </p>
+      ) : componentLow.length > 0 ? (
+        <p className="hint hint--caution">
+          No subject is below {formatPct(attendance.threshold)}, but {componentLow.length}{' '}
+          {componentLow.length === 1 ? 'has' : 'have'} a component below it.
         </p>
       ) : attendance.capturedAt !== null ? (
         <p className="hint hint--ok">Every subject is at or above {formatPct(attendance.threshold)}.</p>

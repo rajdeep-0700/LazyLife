@@ -588,6 +588,10 @@ a {
   color: var(--danger);
 }
 
+.hint--caution {
+  color: var(--warn);
+}
+
 .settings-signout {
   margin-top: 12px;
 }
@@ -1127,6 +1131,10 @@ a {
   border-color: color-mix(in srgb, var(--danger) 32%, var(--line));
 }
 
+.att--weak {
+  border-color: color-mix(in srgb, var(--warn) 34%, var(--line));
+}
+
 .att-head {
   display: flex;
   align-items: flex-start;
@@ -1167,6 +1175,10 @@ a {
   color: var(--danger);
 }
 
+.att-pct--weak {
+  color: var(--warn);
+}
+
 .att-bar {
   height: 7px;
   border-radius: 999px;
@@ -1183,6 +1195,10 @@ a {
 
 .att-fill--below {
   background: var(--danger);
+}
+
+.att-fill--weak {
+  background: var(--warn);
 }
 
 .att-advice {
@@ -1281,7 +1297,7 @@ a {
 
 .att-parts li.att-part--weak .att-part-label,
 .att-parts li.att-part--weak .att-part-pct {
-  color: var(--danger);
+  color: var(--warn);
 }
 
 /* ---------- attendance target slider ---------- */

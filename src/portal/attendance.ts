@@ -4,7 +4,8 @@
  * Shapes come from the Slice 1 capture: `getstudentattendancedetail` lists
  * subjects with L/T/P component ids, and `getstudentsubjectpersentage` returns
  * one record per held class with `present: "Present" | "Absent"`. Counting the
- * records gives exact held/attended, including Extra and Makup classes.
+ * records gives exact held/attended. Extra classes are skipped because the
+ * portal's own percentage skips them; Makup classes are counted.
  *
  * The L+T aggregate is the theory percentage. A subject with no theory (only
  * practical) uses P as its aggregate.
@@ -45,7 +46,19 @@ const EPSILON = 1e-9;
 
 export function countRecords(records: AttendanceRecord[]): Counts {
   let attended = 0;
+  let held = 0;
   for (const record of records) {
+    // Extra classes are not part of the portal's percentage. Verified against
+    // the captured summary: CI111 L is 32/41 = 78.0 and L+T is 45/56 = 80.4,
+    // and both only match once the Extra rows are dropped. Makup classes are
+    // real replacements and stay in. A row with no classtype still counts.
+    if (
+      typeof record?.classtype === 'string' &&
+      record.classtype.trim().toLowerCase() === 'extra'
+    ) {
+      continue;
+    }
+    held += 1;
     if (
       typeof record?.present === 'string' &&
       record.present.trim().toLowerCase() === 'present'
@@ -53,7 +66,7 @@ export function countRecords(records: AttendanceRecord[]): Counts {
       attended += 1;
     }
   }
-  return { attended, held: records.length };
+  return { attended, held };
 }
 
 export function aggregateComponents(
