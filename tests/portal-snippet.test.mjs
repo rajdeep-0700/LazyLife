@@ -50,10 +50,67 @@ function storageOf(values) {
 const b64url = (value) => Buffer.from(JSON.stringify(value)).toString('base64url');
 const jwt = (exp) => `eyJhbGciOiJIUzI1NiJ9.${b64url({ exp })}.c2lnbmF0dXJl`;
 
-async function runSnippet({ session = {}, local = {}, hostname = 'webportal.jiit.ac.in' } = {}) {
-  const posts = [];
+const SUBJECT = {
+  subjectid: '1',
+  subjectcode: 'Physics-1',
+  individualsubjectcode: '26PHY101',
+  Lsubjectcomponentid: '10',
+};
+
+const portalOk = (response) => ({
+  status: 200,
+  body: { status: { responseStatus: 'Success' }, response },
+});
+
+/**
+ * Run the generated snippet with a stub portal.
+ *
+ * `calls` records every request in order; the hook post is separated so tests
+ * can assert what actually leaves the browser.
+ */
+async function runSnippet({
+  session = {},
+  local = {},
+  hostname = 'webportal.jiit.ac.in',
+  percentage = portalOk({ studentAttdsummarylist: [{ present: 'Present', classtype: 'Regular' }] }),
+} = {}) {
+  const calls = [];
   const alerts = [];
-  const body = `return ${portalSnippet(HOOK)}`;
+  let hookBody = null;
+
+  const respond = async (url, init) => {
+    const body = init && init.body ? JSON.parse(init.body) : null;
+    if (url === HOOK) {
+      hookBody = body;
+      return {
+        ok: true,
+        status: 200,
+        text: async () => JSON.stringify({ ok: true, subjects: 9 }),
+        json: async () => ({ ok: true, subjects: 9 }),
+      };
+    }
+
+    calls.push({ url, body, headers: (init && init.headers) || {} });
+
+    let json;
+    if (url.endsWith('/getstudentInforegistrationforattendence')) {
+      json = portalOk({
+        headerlist: [{ stynumber: 1 }],
+        semlist: [{ registrationid: 'REG1', registrationcode: '2026ODDSEM' }],
+      }).body;
+    } else if (url.endsWith('/getstudentattendancedetail')) {
+      json = portalOk({ studentattendancelist: [SUBJECT] }).body;
+    } else {
+      json = percentage.body;
+    }
+
+    return {
+      ok: json.status.responseStatus === 'Success',
+      status: 200,
+      text: async () => JSON.stringify(json),
+      json: async () => json,
+    };
+  };
 
   const run = new Function(
     'localStorage',
@@ -62,7 +119,7 @@ async function runSnippet({ session = {}, local = {}, hostname = 'webportal.jiit
     'alert',
     'fetch',
     'document',
-    body
+    `return ${portalSnippet(HOOK)}`
   );
 
   await run(
@@ -70,42 +127,51 @@ async function runSnippet({ session = {}, local = {}, hostname = 'webportal.jiit
     storageOf(session),
     { hostname },
     (message) => alerts.push(message),
-    async (url, init) => {
-      posts.push({ url, body: JSON.parse(init.body) });
-      return { json: async () => ({ ok: true, subjects: 9 }) };
-    },
+    respond,
     { createElement: () => ({ appendChild() {}, remove() {}, submit() {} }), body: { appendChild() {} } }
   );
 
-  return { posts, alerts };
+  return { calls, alerts, hookBody };
 }
 
-test('the newest token wins and is posted with the institute id', async () => {
+test('the newest token is used in the tab and only attendance leaves it', async () => {
   const now = Math.floor(Date.now() / 1000);
-  const { posts, alerts } = await runSnippet({
+  const newest = jwt(now + 3600);
+  const { calls, alerts, hookBody } = await runSnippet({
     local: { Token: jwt(now - 60) },
-    session: { Token: jwt(now + 3600), instituteid: '1' },
+    session: { Token: newest, instituteid: '1' },
   });
 
   assert.match(alerts[0], /attendance saved \(9 subjects\)/);
-  assert.equal(posts.length, 1);
-  assert.equal(posts[0].url, HOOK);
-  assert.equal(posts[0].body.instituteid, '1');
-  assert.equal(posts[0].body.token, jwt(now + 3600));
+
+  // Every portal call is made from the tab, authenticated with the fresh token.
+  assert.equal(calls.length, 3);
+  for (const call of calls) {
+    assert.equal(call.headers.authorization, `Bearer ${newest}`);
+    assert.equal(call.body.instituteid, '1');
+  }
+
+  // The hook receives raw responses, never a token or an institute id.
+  assert.deepEqual(Object.keys(hookBody).sort(), ['detail', 'info', 'percentages']);
+  assert.equal(hookBody.info.status.responseStatus, 'Success');
+  assert.equal(hookBody.detail.response.studentattendancelist[0].subjectid, '1');
+  assert.ok(hookBody.percentages['10'], 'percentage keyed by the component id that was asked for');
+  assert.equal(JSON.stringify(hookBody).includes(newest), false);
+  assert.equal(JSON.stringify(hookBody).includes('instituteid'), false);
 });
 
 test('a JSON-quoted institute id is unwrapped', async () => {
   const now = Math.floor(Date.now() / 1000);
-  const { posts } = await runSnippet({
+  const { calls } = await runSnippet({
     session: { Token: jwt(now + 3600), instituteid: '"12"' },
   });
 
-  assert.equal(posts[0].body.instituteid, '12', 'the portal rejects a value with literal quotes');
+  assert.equal(calls[0].body.instituteid, '12', 'the portal rejects a value with literal quotes');
 });
 
 test('an institute id buried in a JSON blob is still found', async () => {
   const now = Math.floor(Date.now() / 1000);
-  const { posts, alerts } = await runSnippet({
+  const { calls, alerts } = await runSnippet({
     local: {
       Token: jwt(now + 3600),
       login: JSON.stringify({ instituteid: '77', username: 'someone' }),
@@ -113,31 +179,63 @@ test('an institute id buried in a JSON blob is still found', async () => {
   });
 
   assert.match(alerts[0], /attendance saved/);
-  assert.equal(posts[0].body.instituteid, '77');
+  assert.equal(calls[0].body.instituteid, '77');
+});
+
+test('a portal rejection names the step and the portal error', async () => {
+  const now = Math.floor(Date.now() / 1000);
+  const { alerts, hookBody } = await runSnippet({
+    session: { Token: jwt(now + 3600), instituteid: '1' },
+    percentage: {
+      status: 200,
+      body: {
+        status: { responseStatus: 'Failure', errors: ['Institute is not valid'] },
+        response: null,
+      },
+    },
+  });
+
+  assert.match(alerts[0], /getstudentsubjectpersentage/);
+  assert.match(alerts[0], /Institute is not valid/);
+  assert.equal(hookBody, null);
+});
+
+test('an expired token is refused before any portal call', async () => {
+  const now = Math.floor(Date.now() / 1000);
+  const { calls, hookBody, alerts } = await runSnippet({
+    session: { Token: jwt(now - 60), instituteid: '1' },
+  });
+
+  assert.equal(calls.length, 0);
+  assert.equal(hookBody, null);
+  assert.match(alerts[0], /expired/i);
 });
 
 test('running it off the portal tab does nothing but explain', async () => {
   const now = Math.floor(Date.now() / 1000);
-  const { posts, alerts } = await runSnippet({
+  const { calls, hookBody, alerts } = await runSnippet({
     hostname: 'lazylife.rajdeepchanda07.workers.dev',
     session: { Token: jwt(now + 3600), instituteid: '1' },
   });
 
-  assert.equal(posts.length, 0);
+  assert.equal(calls.length, 0);
+  assert.equal(hookBody, null);
   assert.match(alerts[0], /JIIT portal/);
 });
 
 test('with no token it says so instead of posting', async () => {
-  const { posts, alerts } = await runSnippet({ session: { instituteid: '1' } });
+  const { calls, hookBody, alerts } = await runSnippet({ session: { instituteid: '1' } });
 
-  assert.equal(posts.length, 0);
+  assert.equal(calls.length, 0);
+  assert.equal(hookBody, null);
   assert.match(alerts[0], /no portal token/i);
 });
 
 test('with no institute id it says so instead of posting', async () => {
   const now = Math.floor(Date.now() / 1000);
-  const { posts, alerts } = await runSnippet({ session: { Token: jwt(now + 3600) } });
+  const { calls, hookBody, alerts } = await runSnippet({ session: { Token: jwt(now + 3600) } });
 
-  assert.equal(posts.length, 0);
+  assert.equal(calls.length, 0);
+  assert.equal(hookBody, null);
   assert.match(alerts[0], /institute id/i);
 });

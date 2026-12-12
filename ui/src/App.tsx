@@ -1056,7 +1056,7 @@ function Attendance({
       {attendance.capturedAt === null && !attendance.error ? (
         <Empty
           title="No snapshot yet"
-          body="The portal cannot be polled safely. Install the bookmark from Settings on a desktop browser, log in to the portal, and click it — the session is sent once and discarded."
+          body="The portal cannot be polled safely. Install the bookmark from Settings on a desktop browser, log in to the portal, and click it — the portal calls run in your tab and only the numbers are sent."
           action={
             <a
               className="btn btn--ghost"
@@ -1401,8 +1401,8 @@ function Settings({
         <h2 className="card-title">Portal attendance</h2>
         <p className="card-copy">
           The portal keeps a Google session alive for only two to four hours and refuses to
-          refresh it, so this sync is manual. The bookmark hands that session to this app once and
-          it is discarded immediately — no password, no stored token.
+          refresh it, so this sync is manual. The bookmark runs the portal calls inside your own
+          tab, so the session never leaves your browser — no password, no stored token.
         </p>
         <ol className="steps">
           <li>Install the bookmark once, from a desktop browser.</li>

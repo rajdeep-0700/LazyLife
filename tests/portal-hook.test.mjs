@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  isValidPortalPayload,
   runPortalHook,
   readAttendanceSummary,
   runAttendanceStaleNudge,
@@ -8,8 +9,6 @@ import {
 } from '../src/worker/portal.ts';
 
 const now = Date.UTC(2026, 11, 10, 12, 0);
-const token = 'aaa.bbb.ccc';
-const payload = { token, instituteid: 'INST' };
 
 const success = (response) => ({
   status: 200,
@@ -20,6 +19,23 @@ const records = (present, absent) => [
   ...Array.from({ length: present }, () => ({ present: 'Present', classtype: 'Regular' })),
   ...Array.from({ length: absent }, () => ({ present: 'Absent', classtype: 'Regular' })),
 ];
+
+/** What the portal tab posts: raw successful responses, keyed by component id. */
+const infoJson = success({
+  headerlist: [{ stynumber: 1 }],
+  semlist: [{ registrationid: 'REG1', registrationcode: '2026ODDSEM' }],
+}).json;
+
+const detailJson = (subjects) => success({ studentattendancelist: subjects }).json;
+const percentageJson = (present, absent) =>
+  success({ studentAttdsummarylist: records(present, absent) }).json;
+
+/** A payload as posted by the bookmarklet, used where `post` is overridden. */
+const bundle = {
+  info: infoJson,
+  detail: detailJson([]),
+  percentages: { '10': percentageJson(7, 3) },
+};
 
 /**
  * In-memory stand-in for D1 that supports exactly the statements the hook
@@ -114,7 +130,7 @@ test('a first snapshot is stored without paging the user', async () => {
   const db = makeDb();
   const result = await runPortalHook(
     { DB: db },
-    payload,
+    bundle,
     now,
     { post: portalPost([physicsSubject]) }
   );
@@ -147,7 +163,7 @@ test('crossing below the threshold raises one alert, then never again', async ()
 
     const first = await runPortalHook(
       { DB: db, NTFY_TOPIC: 'test' },
-      payload,
+      bundle,
       now,
       { post: portalPost([physicsSubject]) }
     );
@@ -162,13 +178,13 @@ test('crossing below the threshold raises one alert, then never again', async ()
     const secondDb = makeDb({ prior });
     await runPortalHook(
       { DB: secondDb, NTFY_TOPIC: 'test' },
-      payload,
+      bundle,
       now,
       { post: portalPost([physicsSubject]) }
     );
     const repeat = await runPortalHook(
       { DB: secondDb, NTFY_TOPIC: 'test' },
-      payload,
+      bundle,
       now + 1,
       { post: portalPost([physicsSubject]) }
     );
@@ -184,7 +200,7 @@ test('already below on the previous snapshot is not a fresh crossing', async () 
 
   const result = await runPortalHook(
     { DB: db },
-    payload,
+    bundle,
     now,
     { post: portalPost([physicsSubject]) }
   );
@@ -209,7 +225,7 @@ test('a failed detail call writes no attendance rows', async () => {
     };
   };
 
-  const result = await runPortalHook({ DB: db }, payload, now, { post });
+  const result = await runPortalHook({ DB: db }, bundle, now, { post });
 
   assert.equal(result.status, 'failed');
   assert.equal(
@@ -222,7 +238,7 @@ test('an expired session is recorded as expired and stores nothing', async () =>
   const db = makeDb();
   const post = async () => ({ status: 401, json: null });
 
-  const result = await runPortalHook({ DB: db }, payload, now, { post });
+  const result = await runPortalHook({ DB: db }, bundle, now, { post });
 
   assert.equal(result.status, 'expired');
   assert.equal(db.log.filter((entry) => /^INSERT INTO attendance/i.test(entry.sql)).length, 0);
@@ -232,12 +248,51 @@ test('an expired session is recorded as expired and stores nothing', async () =>
   assert.equal(sync.binds[2], 'expired');
 });
 
-test('the portal token never reaches the database', async () => {
-  const db = makeDb({ prior: [{ subject_code: '26PHY101', component: 'L', attended: 4, held: 5 }] });
+test('a bundle from the portal tab is parsed without touching the network', async () => {
+  const db = makeDb();
+  const result = await runPortalHook(
+    { DB: db },
+    {
+      info: infoJson,
+      detail: detailJson([physicsSubject]),
+      percentages: { '10': percentageJson(7, 3) },
+    },
+    now
+  );
 
-  await runPortalHook({ DB: db }, payload, now, { post: portalPost([physicsSubject]) });
+  assert.equal(result.status, 'ok');
+  assert.equal(result.subjects, 1);
 
-  assert.equal(JSON.stringify(db.log).includes(token), false);
+  const inserted = db.log.filter((entry) => /^INSERT INTO attendance/i.test(entry.sql));
+  assert.equal(inserted.length, 1);
+  assert.deepEqual(inserted[0].binds.slice(1, 6), ['26PHY101', 'Physics-1', 'L', 7, 10]);
+});
+
+test('a bundle missing a component response fails without writing rows', async () => {
+  const db = makeDb();
+  const result = await runPortalHook(
+    { DB: db },
+    { info: infoJson, detail: detailJson([physicsSubject]), percentages: { '99': percentageJson(1, 0) } },
+    now
+  );
+
+  assert.equal(result.status, 'failed');
+  assert.match(result.error, /component 10/);
+  assert.equal(db.log.filter((entry) => /^INSERT INTO attendance/i.test(entry.sql)).length, 0);
+});
+
+test('payload validation requires all three captured parts', () => {
+  assert.equal(isValidPortalPayload(bundle), true);
+  assert.equal(isValidPortalPayload({ info: infoJson, detail: detailJson([]) }), false);
+  assert.equal(
+    isValidPortalPayload({ info: infoJson, detail: detailJson([]), percentages: {} }),
+    true,
+    'an empty capture is parsed so the hook can report why nothing was saved'
+  );
+  assert.equal(isValidPortalPayload({ info: infoJson, detail: null, percentages: { a: {} } }), false);
+  assert.equal(isValidPortalPayload({ info: infoJson, detail: detailJson([]), percentages: { a: 1 } }), false);
+  const tooMany = Object.fromEntries(Array.from({ length: 201 }, (_, i) => [String(i), {}]));
+  assert.equal(isValidPortalPayload({ info: infoJson, detail: detailJson([]), percentages: tooMany }), false);
 });
 
 test('a low component is flagged even when the aggregate clears 75 percent', async () => {

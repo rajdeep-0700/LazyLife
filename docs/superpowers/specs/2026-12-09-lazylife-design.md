@@ -230,17 +230,22 @@ Session acquisition is **manual sync**, because neither server-side login nor re
 3. **Refresh — broken for SSO.** `refreshTokenRequest` returns `msg: "Error"` while the
    token is valid and again after a 401. The SSO session died between 2.1h and 3.8h.
 4. **Manual sync — the only path.** The owner opens the portal in a browser, logs in with
-   Google, and taps a bookmarklet. It posts `token`, `username`, `tokendate`,
-   `enrollmentno`, `instituteid` to a secret Worker path. The Worker fetches attendance
-   and exams immediately, stores a snapshot in D1, and redirects back to the PWA.
+   Google, and taps a bookmarklet. It reads the session token from the tab and makes the
+   attendance calls **there**, then posts only the responses to a secret Worker path. The
+   Worker parses them, stores a snapshot in D1, and answers with the count.
    No password, no cookies (the API trusts the Bearer token alone; captured cookies were
    analytics only).
 5. **`browser-host` remains out of scope.** It would break the all-serverless property.
 
 The bookmarklet is viable because the portal page sets no CSP and the session is only
 minutes old at sync time. The secret Worker path (like the ntfy topic) stops a stranger
-from overwriting the stored session. A sync that arrives with a dead token fails with
-"Session expired — log in again", never silently.
+from overwriting the stored snapshot. A sync that arrives with a dead token fails in the
+tab, before anything is sent: "this portal session has expired".
+
+**Cloudflare cannot reach the portal.** Port 6011 is outside Workers' egress allowlist
+(`522`), so there is no server-side fetch to fall back on. The browser is not a convenience
+here; it is the only place the calls can originate. Keeping the transport in the tab also
+means the token never leaves it.
 
 There is **no portal cron**. The attendance card shows "as of <date>", exact can-miss math
 for that snapshot, and a stale reminder after 7 days. Alerts fire at sync time when a
@@ -377,7 +382,7 @@ Notes:
 | R1 | College Workspace blocks third-party OAuth | Medium | Confirmed order: OAuth, then Apps Script bridge, then mail forwarding. Spike S1 decides. |
 | R2 | Refresh token expires every 7 days (OAuth app in Testing) | Accepted | Owner accepted weekly re-consent. The app must detect `invalid_grant`, show a Reconnect action, and keep the heartbeat alarm. Production-unverified is optional polish, not a dependency. |
 | R3 | Portal session lifetime is short | Certain | SSO session dies at 2–4h; refresh fails; student password login is hidden. Portal is manual-sync only, with a 7-day stale reminder. Accepted trade-off. |
-| R4 | D1 holds a portal token while a sync is in flight | Certain | Accept: single-user DB, access-gated app, token scoped to one portal and only minutes old. Discard after the sync. Documented, not hidden. |
+| R4 | ~~D1 holds a portal token while a sync is in flight~~ **Resolved** | — | The token never leaves the browser: the bookmarklet runs the portal calls and posts only the responses. Cloudflare cannot reach port 6011 anyway (`522`). |
 | R5 | 10 ms CPU exceeded while parsing | Medium | `fields` masks, 25-message cap, `wrangler tail` CPU checks in spike S4. Upgrade to $5 Workers if unavoidable. |
 | R6 | ntfy topic leaks | Low | 24+ char random name, no content in payload, rotate on spam. |
 | R7 | Portal API changes after a JIIT update | Certain eventually | Fail-loud module, fixtures, one-file parser, red banner. |
@@ -409,8 +414,8 @@ Spikes are throwaway. Keeping any of their code is a new request.
   calls them. `/hook/*` also requires its own secret. Every other path, and every `/api/*`
   route except `/api/health`, requires the session.
 - OAuth refresh tokens live in D1 (`oauth` table), reachable only by the Worker.
-- The portal token is used in memory during a sync and not persisted — only the resulting
-  attendance/exam snapshot is stored.
+- The portal session token stays in the owner's browser; the Worker only receives the
+  attendance responses. Only the resulting attendance/exam snapshot is stored.
 - No mail content is sent to ntfy. The only content leaving the Cloudflare account is the
   alert headline and a link.
 - Portal credentials are never stored; the session token is minutes old and discarded after use.

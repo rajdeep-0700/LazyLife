@@ -13,12 +13,7 @@
 
 import type { AttendanceRecord, ComponentKey, ComponentRecords } from './attendance.ts';
 
-export const PORTAL_API = 'https://webportal.jiit.ac.in:6011/StudentPortalAPI';
 
-export type PortalInput = {
-  token: string;
-  instituteid: string;
-};
 
 export type PortalSubject = {
   subjectid: string;
@@ -54,6 +49,56 @@ export type PortalPost = (
   route: string,
   body: Record<string, unknown>
 ) => Promise<PortalResponse>;
+
+/**
+ * What the portal tab sends us: the raw successful responses it fetched.
+ *
+ * The transport lives in the browser on purpose. Cloudflare's edge cannot open
+ * a connection to the portal (port 6011 is outside its egress allowlist and
+ * returns 522), and running the calls from the portal page also means the
+ * session token never leaves the browser.
+ */
+export type PortalBundle = {
+  info: unknown;
+  detail: unknown;
+  /** Raw percentage response keyed by the component id that was asked for. */
+  percentages: Record<string, unknown>;
+};
+
+function failedPortalResponse(message: string): PortalResponse {
+  return {
+    status: 200,
+    json: { status: { responseStatus: 'Failure', errors: [message] }, response: null },
+  };
+}
+
+/**
+ * Replay a captured bundle as if it were a live transport, so the parsing,
+ * component filtering and error classification stay in one place.
+ */
+export function bundlePost(bundle: PortalBundle): PortalPost {
+  return async (route, body) => {
+    if (route.endsWith('/getstudentInforegistrationforattendence')) {
+      return { status: 200, json: bundle.info };
+    }
+    if (route.endsWith('/getstudentattendancedetail')) {
+      return { status: 200, json: bundle.detail };
+    }
+    if (route.endsWith('/getstudentsubjectpersentage')) {
+      const list = body.cmpidkey;
+      const first = Array.isArray(list) ? list[0] : null;
+      const key =
+        isRecord(first) && typeof first.subjectcomponentid === 'string'
+          ? first.subjectcomponentid
+          : '';
+      if (!key || !(key in bundle.percentages)) {
+        return failedPortalResponse(`The portal tab did not capture component ${key || '(unknown)'}`);
+      }
+      return { status: 200, json: bundle.percentages[key] };
+    }
+    return failedPortalResponse(`Unknown portal route ${route}`);
+  };
+}
 
 type ComponentSpec = { key: ComponentKey; idField: string };
 
@@ -167,46 +212,15 @@ function readRecords(json: unknown): AttendanceRecord[] {
   }));
 }
 
-export function defaultPortalPost(input: PortalInput): PortalPost {
-  return async (route, body) => {
-    let response: Response;
-    try {
-      response = await fetch(PORTAL_API + route, {
-        method: 'POST',
-        headers: {
-          'content-type': 'application/json',
-          'user-agent':
-            'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
-          origin: 'https://webportal.jiit.ac.in:6011',
-          referer: 'https://webportal.jiit.ac.in:6011/studentportal/',
-          authorization: `Bearer ${input.token}`,
-        },
-        body: JSON.stringify(body),
-      });
-    } catch {
-      throw new PortalError('unreachable', 'Could not reach the portal');
-    }
-
-    const raw = await response.text();
-    let json: unknown = null;
-    try {
-      json = JSON.parse(raw);
-    } catch {
-      json = null;
-    }
-    return { status: response.status, json };
-  };
-}
-
-/** Fetch every subject's attendance records, component by component. */
-export async function fetchAttendance(
-  input: PortalInput,
-  post: PortalPost = defaultPortalPost(input)
-): Promise<PortalAttendance> {
+/**
+ * Fetch every subject's attendance records, component by component.
+ *
+ * `post` is a replayed bundle (`bundlePost`) in production and a fake in tests;
+ * the bodies below are keys the transport uses to find the right response.
+ */
+export async function fetchAttendance(post: PortalPost): Promise<PortalAttendance> {
   const info = requireOk(
-    await post('/StudentClassAttendance/getstudentInforegistrationforattendence', {
-      instituteid: input.instituteid,
-    }),
+    await post('/StudentClassAttendance/getstudentInforegistrationforattendence', {}),
     'info'
   );
 
@@ -225,7 +239,6 @@ export async function fetchAttendance(
 
   const detail = requireOk(
     await post('/StudentClassAttendance/getstudentattendancedetail', {
-      instituteid: input.instituteid,
       stynumber,
       registrationid,
       registrationcode,
@@ -250,7 +263,6 @@ export async function fetchAttendance(
 
     const components = await mapLimit(wanted, 2, async ({ key, componentid }) => {
       const response = await post('/StudentClassAttendance/getstudentsubjectpersentage', {
-        instituteid: input.instituteid,
         subjectid,
         registrationid,
         cmpidkey: [{ subjectcomponentid: componentid }],

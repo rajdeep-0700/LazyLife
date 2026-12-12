@@ -18,16 +18,18 @@ import {
   type Counts,
 } from '../portal/attendance.ts';
 import {
+  bundlePost,
   fetchAttendance,
   PortalError,
   type PortalAttendance,
+  type PortalBundle,
   type PortalPost,
 } from '../portal/client.ts';
 import { deliverAlert } from './alerts.ts';
 import { appUrl } from './notify.ts';
 import type { Env } from './types';
 
-export type PortalHookPayload = { token: string; instituteid: string };
+export type PortalHookPayload = PortalBundle;
 
 export type PortalRunStatus = 'ok' | 'expired' | 'failed';
 
@@ -66,11 +68,17 @@ type AlertCandidate = { dedupe: string; title: string; subjectCode: string };
 
 export function isValidPortalPayload(value: unknown): value is PortalHookPayload {
   if (typeof value !== 'object' || value === null) return false;
-  const { token, instituteid } = value as Record<string, unknown>;
-  if (typeof token !== 'string' || typeof instituteid !== 'string') return false;
-  if (token.length < 30 || token.length > 4096) return false;
-  if (token.split('.').length !== 3) return false;
-  return instituteid.length > 0 && instituteid.length <= 200;
+  const { info, detail, percentages } = value as Record<string, unknown>;
+  if (typeof info !== 'object' || info === null) return false;
+  if (typeof detail !== 'object' || detail === null) return false;
+  if (typeof percentages !== 'object' || percentages === null) return false;
+
+  const keys = Object.keys(percentages);
+  if (keys.length > 200) return false;
+  return keys.every((key) => {
+    const entry = (percentages as Record<string, unknown>)[key];
+    return typeof entry === 'object' && entry !== null;
+  });
 }
 
 async function readThreshold(env: Env): Promise<number> {
@@ -264,10 +272,7 @@ export async function runPortalHook(
 
   let attendance: PortalAttendance;
   try {
-    attendance = await fetchAttendance(
-      { token: payload.token, instituteid: payload.instituteid },
-      deps.post
-    );
+    attendance = await fetchAttendance(deps.post ?? bundlePost(payload));
   } catch (error) {
     const portalError = error instanceof PortalError ? error : null;
     const status: PortalRunStatus = portalError?.code === 'expired' ? 'expired' : 'failed';

@@ -5,7 +5,7 @@ import { isValidPortalPayload, parseThresholdPercent, readAttendanceSummary, run
 import { bookmarkletHref, portalSnippet } from '../portal/snippet.ts';
 import type { Env, GoogleTokens, GoogleUser, Session } from './types';
 
-const VERSION = '0.4.0';
+const VERSION = '0.4.1';
 
 const JOBS: Record<string, string> = {
   '*/10 * * * *': 'gmail',
@@ -803,8 +803,8 @@ function bookmarkletPage(snippet: string): Response {
     <div class="card">
       <h1>One-click attendance</h1>
       <p>The portal only trusts a session that lives in your own browser for two to four hours, so
-      LazyLife cannot fetch attendance on its own. This bookmark hands the live session over once.
-      The session is used in memory and discarded; only the attendance numbers are stored.</p>
+      LazyLife cannot fetch attendance on its own. This bookmark runs the portal calls inside your
+      own tab, so the session never leaves the browser. Only the attendance numbers are sent.</p>
 
       <h2>Desktop browser</h2>
       <a class="bm" href="${href}" draggable="true">LazyLife attendance</a>
@@ -860,7 +860,13 @@ function portalHookResponse(
 ): Response {
   const wantsHtml = (request.headers.get('accept') ?? '').includes('text/html');
   if (!wantsHtml) {
-    return json(body, status, HOOK_CORS);
+    // The snippet shows this string verbatim in an alert. An old bookmark posts
+    // a shape we no longer accept, so say what to actually do about it.
+    const error =
+      body.error === 'invalid_payload'
+        ? 'The bookmarklet is out of date. Reinstall it from Settings.'
+        : body.error;
+    return json({ ...body, error }, status, HOOK_CORS);
   }
 
   const link = `${appUrl(env, request)}/#attendance`;

@@ -2,8 +2,6 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { fetchAttendance, PortalError } from '../src/portal/client.ts';
 
-const input = { token: 'aaa.bbb.ccc', instituteid: 'INST' };
-
 const success = (response) => ({
   status: 200,
   json: { status: { responseStatus: 'Success' }, response },
@@ -59,7 +57,7 @@ test('fetches only the components a subject actually has', async () => {
     },
   });
 
-  const attendance = await fetchAttendance(input, post);
+  const attendance = await fetchAttendance(post);
 
   assert.equal(attendance.registrationCode, '2026ODDSEM');
   assert.equal(attendance.subjects.length, 2);
@@ -90,7 +88,7 @@ test('a 401 from the portal is reported as an expired session', async () => {
     }),
   });
 
-  await assert.rejects(fetchAttendance(input, post), (error) => {
+  await assert.rejects(fetchAttendance(post), (error) => {
     assert.ok(error instanceof PortalError);
     assert.equal(error.code, 'expired');
     return true;
@@ -108,7 +106,7 @@ test('a token error message is reported as expired', async () => {
     }),
   });
 
-  await assert.rejects(fetchAttendance(input, post), { name: 'PortalError', code: 'expired' });
+  await assert.rejects(fetchAttendance(post), { name: 'PortalError', code: 'expired' });
 });
 
 test('a structureless success response is a failure, not a crash', async () => {
@@ -119,7 +117,7 @@ test('a structureless success response is a failure, not a crash', async () => {
     }),
   });
 
-  await assert.rejects(fetchAttendance(input, post), { name: 'PortalError', code: 'failed' });
+  await assert.rejects(fetchAttendance(post), { name: 'PortalError', code: 'failed' });
 });
 
 test('a failed percentage call aborts the whole fetch', async () => {
@@ -145,7 +143,7 @@ test('a failed percentage call aborts the whole fetch', async () => {
     }),
   });
 
-  await assert.rejects(fetchAttendance(input, post), (error) => {
+  await assert.rejects(fetchAttendance(post), (error) => {
     assert.equal(error.code, 'failed');
     return true;
   });
@@ -162,7 +160,7 @@ test('the portal own words reach the caller, with the step that failed', async (
     }),
   });
 
-  await assert.rejects(fetchAttendance(input, post), (error) => {
+  await assert.rejects(fetchAttendance(post), (error) => {
     assert.equal(error.code, 'failed', 'an invalid institute is not an expired session');
     assert.match(error.message, /Institute is not valid/);
     assert.match(error.message, /info/);
@@ -181,7 +179,7 @@ test('errors sent as objects still surface as text', async () => {
     }),
   });
 
-  await assert.rejects(fetchAttendance(input, post), (error) => {
+  await assert.rejects(fetchAttendance(post), (error) => {
     assert.match(error.message, /Registration not found/);
     return true;
   });
@@ -196,7 +194,7 @@ test('a failed detail step names that step', async () => {
     }),
   });
 
-  await assert.rejects(fetchAttendance(input, post), (error) => {
+  await assert.rejects(fetchAttendance(post), (error) => {
     assert.match(error.message, /detail/);
     assert.match(error.message, /portal status "Failure"/);
     return true;
