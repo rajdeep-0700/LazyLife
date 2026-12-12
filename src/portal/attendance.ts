@@ -7,8 +7,9 @@
  * records gives exact held/attended. Extra classes are skipped because the
  * portal's own percentage skips them; Makup classes are counted.
  *
- * The L+T aggregate is the theory percentage. A subject with no theory (only
- * practical) uses P as its aggregate.
+ * The aggregate is every component a subject has, added together, which is
+ * what the portal's LTpercantage reports: CI111 is L+T = 80.4%, English
+ * HS112 is L+P = 90.6%. A practical-only subject is just P.
  */
 
 export type AttendanceRecord = {
@@ -36,7 +37,7 @@ export type ParsedSubject = {
   /** Human-readable label for the card. */
   subjectName: string;
   components: ComponentCount[];
-  /** "L+T", "L", "T", "P", or "" when nothing was captured. */
+  /** "L+T", "L+P", "P", … — every component the subject has, or "" for none. */
   aggregateLabel: string;
   aggregate: Counts | null;
 };
@@ -72,27 +73,25 @@ export function countRecords(records: AttendanceRecord[]): Counts {
 export function aggregateComponents(
   components: ComponentCount[]
 ): { label: string; counts: Counts } | null {
-  const byComponent = new Map(components.map((component) => [component.component, component]));
-  const lecture = byComponent.get('L');
-  const tutorial = byComponent.get('T');
-  const practical = byComponent.get('P');
+  // The portal's LTpercantage sums every component, not just theory. English
+  // HS112 has L+P and the portal reports 29/32 = 90.6%; ignoring P gave 93.3%.
+  // Summing all present components reproduces all nine captured subjects.
+  const present = COMPONENT_ORDER.map((key) =>
+    components.find((component) => component.component === key)
+  ).filter((component): component is ComponentCount => component !== undefined);
 
-  if (lecture || tutorial) {
-    const label = lecture && tutorial ? 'L+T' : lecture ? 'L' : 'T';
-    return {
-      label,
-      counts: {
-        attended: (lecture?.attended ?? 0) + (tutorial?.attended ?? 0),
-        held: (lecture?.held ?? 0) + (tutorial?.held ?? 0),
-      },
-    };
-  }
+  if (present.length === 0) return null;
 
-  if (practical) {
-    return { label: 'P', counts: { attended: practical.attended, held: practical.held } };
-  }
-
-  return null;
+  return {
+    label: present.map((component) => component.component).join('+'),
+    counts: present.reduce<Counts>(
+      (totals, component) => ({
+        attended: totals.attended + component.attended,
+        held: totals.held + component.held,
+      }),
+      { attended: 0, held: 0 }
+    ),
+  };
 }
 
 export function parseSubject(subject: SubjectInput, records: ComponentRecords): ParsedSubject {

@@ -1032,12 +1032,51 @@ function Attendance({
   onRefresh,
   refreshing,
   onSelectSemester,
+  onTargetSaved,
 }: {
   attendance: AttendanceData;
   onRefresh: () => void;
   refreshing: boolean;
   onSelectSemester: (code: string) => void;
+  onTargetSaved: () => void;
 }): ReactNode {
+  const [target, setTarget] = useState(() => Math.round(attendance.threshold * 100));
+  const [savingTarget, setSavingTarget] = useState(false);
+  const [targetMessage, setTargetMessage] = useState<{ ok: boolean; text: string } | null>(null);
+  const savedTarget = Math.round(attendance.threshold * 100);
+  const targetDirty = target !== savedTarget;
+
+  useEffect(() => {
+    setTarget(Math.round(attendance.threshold * 100));
+  }, [attendance.threshold]);
+
+  async function saveTarget(): Promise<void> {
+    setSavingTarget(true);
+    setTargetMessage(null);
+    try {
+      const response = await fetch('/api/settings/attendance-threshold', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ percent: target }),
+      });
+      if (response.status === 401) {
+        window.location.assign('/login');
+        return;
+      }
+      const body = (await response.json()) as { ok?: boolean; error?: string };
+      if (body.ok) {
+        setTargetMessage({ ok: true, text: `Target set to ${target}%.` });
+        onTargetSaved();
+      } else {
+        setTargetMessage({ ok: false, text: body.error ?? 'Could not save the target.' });
+      }
+    } catch {
+      setTargetMessage({ ok: false, text: 'Could not reach the API.' });
+    } finally {
+      setSavingTarget(false);
+    }
+  }
+
   const staleDays =
     attendance.capturedAt === null
       ? null
@@ -1094,6 +1133,40 @@ function Attendance({
           </button>
         </div>
       ) : null}
+
+      <div className="card target-card">
+        <div className="target-row">
+          <span className="target-label">Target</span>
+          <input
+            className="target-slider"
+            type="range"
+            min={50}
+            max={100}
+            step={1}
+            value={target}
+            aria-label="Attendance target percentage"
+            onChange={(event) => setTarget(Number(event.target.value))}
+          />
+          <output className="target-value">{target}%</output>
+        </div>
+        {targetDirty ? (
+          <button
+            type="button"
+            className="btn btn--wide"
+            onClick={() => void saveTarget()}
+            disabled={savingTarget}
+          >
+            {savingTarget ? 'Saving…' : `Save ${target}% target`}
+          </button>
+        ) : (
+          <p className="hint">Every count and alert uses {savedTarget}%.</p>
+        )}
+        {targetMessage ? (
+          <p className={`hint ${targetMessage.ok ? 'hint--ok' : 'hint--warn'}`}>
+            {targetMessage.text}
+          </p>
+        ) : null}
+      </div>
 
       {stale && staleDays !== null ? (
         <div className="banner banner--warn">
@@ -1195,7 +1268,6 @@ function Settings({
   mail,
   assignments,
   attendance,
-  onAttendanceSaved,
 }: {
   health: Health | null;
   healthError: string | null;
@@ -1204,15 +1276,11 @@ function Settings({
   mail: MailData;
   assignments: AssignmentData;
   attendance: AttendanceData;
-  onAttendanceSaved: () => void;
 }): ReactNode {
   const [sending, setSending] = useState(false);
   const [test, setTest] = useState<{ ok: boolean; text: string } | null>(null);
   const [snippet, setSnippet] = useState<string | null>(null);
   const [copyState, setCopyState] = useState<'idle' | 'copied' | 'failed'>('idle');
-  const [target, setTarget] = useState(() => Math.round(attendance.threshold * 100));
-  const [savingTarget, setSavingTarget] = useState(false);
-  const [targetMessage, setTargetMessage] = useState<string | null>(null);
 
   const classroomStatus = assignments.reconnect
     ? 'Reconnect needed'
@@ -1267,10 +1335,6 @@ function Settings({
     };
   }, []);
 
-  useEffect(() => {
-    setTarget(Math.round(attendance.threshold * 100));
-  }, [attendance.threshold]);
-
   async function copySnippet(): Promise<void> {
     if (!snippet) return;
     try {
@@ -1280,36 +1344,6 @@ function Settings({
       setCopyState('failed');
     }
   }
-
-  async function saveTarget(): Promise<void> {
-    setSavingTarget(true);
-    setTargetMessage(null);
-    try {
-      const response = await fetch('/api/settings/attendance-threshold', {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ percent: target }),
-      });
-      if (response.status === 401) {
-        window.location.assign('/login');
-        return;
-      }
-      const body = (await response.json()) as { ok?: boolean; error?: string };
-      if (body.ok) {
-        setTargetMessage(`Target saved at ${target}%.`);
-        onAttendanceSaved();
-      } else {
-        setTargetMessage(body.error ?? 'Could not save the target.');
-      }
-    } catch {
-      setTargetMessage('Could not reach the API.');
-    } finally {
-      setSavingTarget(false);
-    }
-  }
-
-  const savedTarget = Math.round(attendance.threshold * 100);
-  const targetDirty = target !== savedTarget;
 
   async function sendTest(): Promise<void> {
     setSending(true);
@@ -1427,40 +1461,6 @@ function Settings({
         {test ? (
           <p className={`hint ${test.ok ? 'hint--ok' : 'hint--warn'}`}>{test.text}</p>
         ) : null}
-      </div>
-
-      <div className="card">
-        <h2 className="card-title">Attendance target</h2>
-        <p className="card-copy">
-          Every "can miss" count, "must attend" number, and threshold alert uses this target.
-          JIIT's debarment line is 75%; set higher if you want a buffer.
-        </p>
-        <div className="target-row">
-          <input
-            className="target-slider"
-            type="range"
-            min={50}
-            max={100}
-            step={1}
-            value={target}
-            aria-label="Attendance target percentage"
-            onChange={(event) => setTarget(Number(event.target.value))}
-          />
-          <output className="target-value">{target}%</output>
-        </div>
-        {targetDirty ? (
-          <button
-            type="button"
-            className="btn btn--wide"
-            onClick={() => void saveTarget()}
-            disabled={savingTarget}
-          >
-            {savingTarget ? 'Saving…' : `Save ${target}% target`}
-          </button>
-        ) : (
-          <p className="hint">Using {savedTarget}% right now.</p>
-        )}
-        {targetMessage ? <p className="hint hint--warn">{targetMessage}</p> : null}
       </div>
 
       <div className="card">
@@ -1768,6 +1768,7 @@ export default function App(): ReactNode {
             onRefresh={() => void refreshAttendance()}
             refreshing={refreshingAttendance}
             onSelectSemester={(code) => void loadAttendance(code)}
+            onTargetSaved={() => void refreshAttendance()}
           />
         );
       case 'exams':
@@ -1782,7 +1783,6 @@ export default function App(): ReactNode {
             mail={mail}
             assignments={assignments}
             attendance={attendance}
-            onAttendanceSaved={() => void refreshAttendance()}
           />
         );
       case 'today':

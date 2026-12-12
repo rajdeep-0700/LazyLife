@@ -45,18 +45,29 @@ test('pure practical subject uses P as the aggregate', () => {
   assert.deepEqual(parsed.aggregate, { attended: 1, held: 2 });
 });
 
-test('theory plus practical keeps theory as aggregate and P as a component', () => {
+test('an L+P subject sums both, like the portal LT percentage', () => {
   const parsed = parseSubject(subject, {
     L: [rec('Present')],
     P: [rec('Absent'), rec('Present')],
   });
 
-  assert.equal(parsed.aggregateLabel, 'L');
-  assert.deepEqual(parsed.aggregate, { attended: 1, held: 1 });
+  assert.equal(parsed.aggregateLabel, 'L+P');
+  assert.deepEqual(parsed.aggregate, { attended: 2, held: 3 });
   assert.deepEqual(
     parsed.components.map((component) => component.component),
     ['L', 'P']
   );
+});
+
+test('captured English counts 29/32 = 90.6, not 14/15', () => {
+  const rows = (present, absent) => [
+    ...Array.from({ length: present }, () => rec('Present')),
+    ...Array.from({ length: absent }, () => rec('Absent')),
+  ];
+  const parsed = parseSubject(subject, { L: rows(14, 1), P: rows(15, 2) });
+
+  assert.equal(parsed.aggregateLabel, 'L+P');
+  assert.deepEqual(parsed.aggregate, { attended: 29, held: 32 });
 });
 
 test('subject name falls back when the display code is missing', () => {
