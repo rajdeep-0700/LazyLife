@@ -53,10 +53,12 @@ CREATE TABLE IF NOT EXISTS attendance (
   attended INTEGER,
   held INTEGER,
   pct REAL,
-  captured_at INTEGER NOT NULL
+  captured_at INTEGER NOT NULL,
+  semester TEXT
 );
 
 CREATE INDEX IF NOT EXISTS idx_attendance_subject ON attendance (subject_code, captured_at DESC);
+CREATE INDEX IF NOT EXISTS idx_attendance_semester ON attendance (semester, captured_at DESC);
 
 CREATE TABLE IF NOT EXISTS exams (
   id TEXT PRIMARY KEY,

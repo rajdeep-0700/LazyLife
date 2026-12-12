@@ -231,6 +231,31 @@ function readRecords(json: unknown): AttendanceRecord[] {
 }
 
 /**
+ * Pick the semester the portal should be showing.
+ *
+ * `semlist` is not ordered by time, so take the entry with the latest
+ * registration start. Missing dates fall back to the first entry, which is
+ * what the portal's own dropdown selects today.
+ */
+export function pickSemester(list: unknown): Record<string, unknown> | null {
+  if (!Array.isArray(list)) return null;
+  const entries = list.filter(isRecord);
+  if (entries.length === 0) return null;
+
+  let best = entries[0];
+  let bestDate = Number.NEGATIVE_INFINITY;
+  for (const entry of entries) {
+    const raw = entry.registrationdatefrom;
+    const date = typeof raw === 'number' ? raw : Number(raw);
+    if (Number.isFinite(date) && date > bestDate) {
+      bestDate = date;
+      best = entry;
+    }
+  }
+  return best;
+}
+
+/**
  * Fetch every subject's attendance records, component by component.
  *
  * `post` is a replayed bundle (`bundlePost`) in production and a fake in tests;
@@ -243,7 +268,7 @@ export async function fetchAttendance(post: PortalPost): Promise<PortalAttendanc
   );
 
   const header = Array.isArray(info.headerlist) ? info.headerlist[0] : null;
-  const sem = Array.isArray(info.semlist) ? info.semlist[0] : null;
+  const sem = pickSemester(info.semlist);
   if (!isRecord(header) || !isRecord(sem)) {
     throw new PortalError('failed', 'The portal did not return a semester');
   }

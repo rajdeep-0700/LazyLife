@@ -62,6 +62,7 @@ type AttendanceInsertRow = {
   held: number;
   pct: number | null;
   captured_at: number;
+  semester: string;
 };
 
 type AlertCandidate = { dedupe: string; title: string; subjectCode: string };
@@ -91,15 +92,16 @@ async function readThreshold(env: Env): Promise<number> {
 
 async function readPreviousSnapshot(
   env: Env,
-  now: number
+  now: number,
+  semester: string
 ): Promise<Map<string, ComponentCount[]>> {
   const rows = await env.DB.prepare(
     `SELECT subject_code, component, attended, held FROM attendance
-     WHERE captured_at = (
-       SELECT MAX(captured_at) FROM attendance WHERE captured_at < ?
+     WHERE semester = ? AND captured_at = (
+       SELECT MAX(captured_at) FROM attendance WHERE semester = ? AND captured_at < ?
      )`
   )
-    .bind(now)
+    .bind(semester, semester, now)
     .all<SnapshotRow>();
 
   const bySubject = new Map<string, ComponentCount[]>();
@@ -169,6 +171,7 @@ async function writeSnapshot(
         held: component.held,
         pct: attendancePct(component),
         captured_at: now,
+        semester: attendance.registrationCode,
       });
     }
   }
@@ -178,8 +181,8 @@ async function writeSnapshot(
   await env.DB.batch(
     rows.map((row) =>
       env.DB.prepare(
-        `INSERT INTO attendance (id, subject_code, subject_name, component, attended, held, pct, captured_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+        `INSERT INTO attendance (id, subject_code, subject_name, component, attended, held, pct, captured_at, semester)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
       ).bind(
         row.id,
         row.subject_code,
@@ -188,7 +191,8 @@ async function writeSnapshot(
         row.attended,
         row.held,
         row.pct,
-        row.captured_at
+        row.captured_at,
+        row.semester
       )
     )
   );
@@ -283,7 +287,8 @@ export async function runPortalHook(
 
   // Everything below runs only after a fully successful fetch, so a malformed
   // response can never leave a partial snapshot behind.
-  const previous = await readPreviousSnapshot(env, now);
+  const semester = attendance.registrationCode;
+  const previous = await readPreviousSnapshot(env, now, semester);
   const written = await writeSnapshot(env, attendance, now);
   if (written.subjects === 0) {
     const detail = 'The portal returned no attendance records';
@@ -330,26 +335,49 @@ export type AttendanceSummarySubject = {
   components: AttendanceSummaryComponent[];
 };
 
+export type AttendanceSemester = {
+  code: string;
+  capturedAt: number | null;
+};
+
 export type AttendanceSummary = {
   capturedAt: number | null;
   threshold: number;
+  /** Semester the returned subjects belong to. */
+  semester: string | null;
+  /** Every semester with a stored snapshot, newest first. */
+  semesters: AttendanceSemester[];
   subjects: AttendanceSummarySubject[];
 };
 
-/** Latest stored snapshot, shaped for the Attendance screen. */
-export async function readAttendanceSummary(env: Env): Promise<AttendanceSummary> {
+/** Latest stored snapshot for one semester, shaped for the Attendance screen. */
+export async function readAttendanceSummary(
+  env: Env,
+  requested: string | null = null
+): Promise<AttendanceSummary> {
   const threshold = await readThreshold(env);
-  const latest = await env.DB.prepare(
-    'SELECT MAX(captured_at) AS captured_at FROM attendance'
-  ).first<{ captured_at: number | null }>();
-  const capturedAt = latest?.captured_at ?? null;
-  if (capturedAt === null) return { capturedAt, threshold, subjects: [] };
+  const semesterRows = await env.DB.prepare(
+    `SELECT semester, MAX(captured_at) AS captured_at FROM attendance
+     WHERE semester IS NOT NULL
+     GROUP BY semester
+     ORDER BY captured_at DESC`
+  ).all<{ semester: string; captured_at: number | null }>();
 
+  const semesters: AttendanceSemester[] = (semesterRows.results ?? [])
+    .filter((row) => typeof row.semester === 'string' && row.semester.length > 0)
+    .map((row) => ({ code: row.semester, capturedAt: row.captured_at ?? null }));
+
+  const selected = semesters.find((entry) => entry.code === requested) ?? semesters[0] ?? null;
+  if (!selected || selected.capturedAt === null) {
+    return { capturedAt: null, threshold, semester: null, semesters, subjects: [] };
+  }
+
+  const capturedAt = selected.capturedAt;
   const rows = await env.DB.prepare(
     `SELECT subject_code, subject_name, component, attended, held
-     FROM attendance WHERE captured_at = ? ORDER BY subject_code`
+     FROM attendance WHERE semester = ? AND captured_at = ? ORDER BY subject_code`
   )
-    .bind(capturedAt)
+    .bind(selected.code, capturedAt)
     .all<{
       subject_code: string;
       subject_name: string | null;
@@ -416,7 +444,7 @@ export async function readAttendanceSummary(env: Env): Promise<AttendanceSummary
       a.name.localeCompare(b.name)
   );
 
-  return { capturedAt, threshold, subjects };
+  return { capturedAt, threshold, semester: selected.code, semesters, subjects };
 }
 
 const STALE_AFTER_MS = 7 * 24 * 60 * 60 * 1000;

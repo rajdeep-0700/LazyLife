@@ -90,11 +90,18 @@ type AttendanceSubject = {
   components: AttendanceComponent[];
 };
 
+type AttendanceSemester = {
+  code: string;
+  capturedAt: number | null;
+};
+
 type AttendanceData = {
   loading: boolean;
   error: string | null;
   capturedAt: number | null;
   threshold: number;
+  semester: string | null;
+  semesters: AttendanceSemester[];
   subjects: AttendanceSubject[];
   sync: MailSync | null;
 };
@@ -167,6 +174,13 @@ function asOf(timestamp: number): string {
     hour: 'numeric',
     minute: '2-digit',
   }).format(timestamp);
+}
+
+/** `2026ODDSEM` -> `2026 Odd semester`; unknown codes are shown verbatim. */
+function semesterLabel(code: string): string {
+  const match = /^(\d{4})(ODD|EVEN)SEM$/i.exec(code);
+  if (!match) return code;
+  return `${match[1]} ${match[2].toUpperCase() === 'ODD' ? 'Odd' : 'Even'} semester`;
 }
 
 function senderLabel(item: MailItem): string {
@@ -1002,10 +1016,12 @@ function Attendance({
   attendance,
   onRefresh,
   refreshing,
+  onSelectSemester,
 }: {
   attendance: AttendanceData;
   onRefresh: () => void;
   refreshing: boolean;
+  onSelectSemester: (code: string) => void;
 }): ReactNode {
   const staleDays =
     attendance.capturedAt === null
@@ -1017,6 +1033,25 @@ function Attendance({
   return (
     <section className="screen">
       <ScreenHead title="Attendance" />
+
+      {attendance.semesters.length > 0 ? (
+        <div className="card semester-bar">
+          <label htmlFor="semester">Semester</label>
+          <select
+            id="semester"
+            className="semester-select"
+            value={attendance.semester ?? ''}
+            onChange={(event) => onSelectSemester(event.target.value)}
+          >
+            {attendance.semesters.map((semester) => (
+              <option key={semester.code} value={semester.code}>
+                {semesterLabel(semester.code)}
+                {semester.capturedAt ? ` · ${asOf(semester.capturedAt)}` : ''}
+              </option>
+            ))}
+          </select>
+        </div>
+      ) : null}
 
       {attendance.capturedAt !== null ? (
         <div className="sync-bar card">
@@ -1478,6 +1513,8 @@ export default function App(): ReactNode {
     error: null,
     capturedAt: null,
     threshold: 0.75,
+    semester: null,
+    semesters: [],
     subjects: [],
     sync: null,
   });
@@ -1575,10 +1612,11 @@ export default function App(): ReactNode {
     }
   }
 
-  async function loadAttendance(): Promise<void> {
+  async function loadAttendance(selected?: string | null): Promise<void> {
     setAttendance((previous) => ({ ...previous, loading: true, error: null }));
     try {
-      const response = await fetch('/api/attendance', {
+      const query = selected ? `?semester=${encodeURIComponent(selected)}` : '';
+      const response = await fetch(`/api/attendance${query}`, {
         headers: { accept: 'application/json' },
       });
       if (response.status === 401) {
@@ -1589,6 +1627,8 @@ export default function App(): ReactNode {
         ok?: boolean;
         capturedAt?: number | null;
         threshold?: number;
+        semester?: string | null;
+        semesters?: AttendanceSemester[];
         subjects?: AttendanceSubject[];
         sync?: MailSync | null;
         error?: string;
@@ -1598,6 +1638,8 @@ export default function App(): ReactNode {
         error: response.ok ? null : body.error ?? `Attendance request failed (${response.status}).`,
         capturedAt: body.capturedAt ?? null,
         threshold: body.threshold ?? 0.75,
+        semester: body.semester ?? null,
+        semesters: body.semesters ?? [],
         subjects: body.subjects ?? [],
         sync: body.sync ?? null,
       });
@@ -1613,7 +1655,7 @@ export default function App(): ReactNode {
   async function refreshAttendance(): Promise<void> {
     setRefreshingAttendance(true);
     try {
-      await loadAttendance();
+      await loadAttendance(attendance.semester);
     } finally {
       setRefreshingAttendance(false);
     }
@@ -1694,6 +1736,7 @@ export default function App(): ReactNode {
             attendance={attendance}
             onRefresh={() => void refreshAttendance()}
             refreshing={refreshingAttendance}
+            onSelectSemester={(code) => void loadAttendance(code)}
           />
         );
       case 'exams':

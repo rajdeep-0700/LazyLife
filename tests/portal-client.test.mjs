@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { fetchAttendance, PortalError } from '../src/portal/client.ts';
+import { fetchAttendance, pickSemester, PortalError } from '../src/portal/client.ts';
 
 const success = (response) => ({
   status: 200,
@@ -27,6 +27,68 @@ function fakePost(handlers) {
   };
   return { post, calls };
 }
+
+test('the semester with the latest registration date wins', () => {
+  const picked = pickSemester([
+    {
+      registrationid: 'OLD',
+      registrationcode: '2026ODDSEM',
+      registrationdatefrom: 1782844200000,
+    },
+    {
+      registrationid: 'NEW',
+      registrationcode: '2027EVENSEM',
+      registrationdatefrom: 1800000000000,
+    },
+  ]);
+  assert.equal(picked.registrationid, 'NEW');
+
+  const noDates = pickSemester([{ registrationid: 'A' }, { registrationid: 'B' }]);
+  assert.equal(noDates.registrationid, 'A', 'falls back to the first entry');
+  assert.equal(pickSemester([]), null);
+  assert.equal(pickSemester(null), null);
+});
+
+test('attendance is fetched for the newest semester, not the first listed', async () => {
+  const semlist = [
+    {
+      registrationid: 'OLD',
+      registrationcode: '2026ODDSEM',
+      registrationdatefrom: 1782844200000,
+    },
+    {
+      registrationid: 'NEW',
+      registrationcode: '2027EVENSEM',
+      registrationdatefrom: 1800000000000,
+    },
+  ];
+
+  const { post, calls } = fakePost({
+    '/StudentClassAttendance/getstudentInforegistrationforattendence': () =>
+      success({ headerlist: [{ stynumber: 1 }], semlist }),
+    '/StudentClassAttendance/getstudentattendancedetail': () =>
+      success({
+        studentattendancelist: [
+          {
+            subjectid: '1',
+            subjectcode: 'Physics-2',
+            individualsubjectcode: '27PHY101',
+            Lsubjectcomponentid: '10',
+          },
+        ],
+      }),
+    '/StudentClassAttendance/getstudentsubjectpersentage': () =>
+      success({ studentAttdsummarylist: records(3, 0) }),
+  });
+
+  const attendance = await fetchAttendance(post);
+  assert.equal(attendance.registrationCode, '2027EVENSEM');
+
+  const detail = calls.find((call) =>
+    call.route.endsWith('/getstudentattendancedetail')
+  );
+  assert.equal(detail.body.registrationid, 'NEW');
+});
 
 test('fetches only the components a subject actually has', async () => {
   const { post, calls } = fakePost({

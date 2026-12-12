@@ -5,7 +5,7 @@ import { isValidPortalPayload, parseThresholdPercent, readAttendanceSummary, run
 import { bookmarkletHref, portalSnippet } from '../portal/snippet.ts';
 import type { Env, GoogleTokens, GoogleUser, Session } from './types';
 
-const VERSION = '0.4.2';
+const VERSION = '0.5.0';
 
 const JOBS: Record<string, string> = {
   '*/10 * * * *': 'gmail',
@@ -643,7 +643,9 @@ async function handleApi(request: Request, env: Env, session: Session): Promise<
       return json({ error: 'method_not_allowed' }, 405, { allow: 'GET' });
     }
 
-    const summary = await readAttendanceSummary(env);
+    const requested = new URL(request.url).searchParams.get('semester');
+    const semester = requested && requested.length <= 40 ? requested : null;
+    const summary = await readAttendanceSummary(env, semester);
     const sync = await env.DB.prepare(
       'SELECT status, last_run_at, last_success_at, error FROM sync_state WHERE job = ?'
     )

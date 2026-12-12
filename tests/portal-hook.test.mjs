@@ -50,6 +50,12 @@ function makeDb({ prior = [], snapshot = null, portalLastSuccess = null } = {}) 
     log.push({ sql, binds: state.binds });
 
     if (/^SELECT value FROM settings/i.test(sql)) return { first: { value: '0.75' } };
+    if (/^SELECT semester, MAX\(captured_at\)/i.test(sql)) {
+      if (!snapshot) return { all: { results: [] } };
+      return {
+        all: { results: [{ semester: '2026ODDSEM', captured_at: 1796800000000 }] },
+      };
+    }
     if (/^SELECT MAX\(captured_at\)/i.test(sql)) {
       return { first: { captured_at: snapshot ? 1796800000000 : null } };
     }
@@ -363,7 +369,74 @@ test('a low component is flagged even when the aggregate clears 75 percent', asy
 test('no snapshot yields an empty summary', async () => {
   const summary = await readAttendanceSummary({ DB: makeDb() });
   assert.equal(summary.capturedAt, null);
+  assert.equal(summary.semester, null);
+  assert.deepEqual(summary.semesters, []);
   assert.deepEqual(summary.subjects, []);
+});
+
+test('the attendance screen can switch between stored semesters', async () => {
+  const springAt = 1796900000000;
+  const autumnAt = 1796800000000;
+  const rows = {
+    '2027EVENSEM': [
+      { subject_code: '27PHY101', subject_name: 'Physics-2', component: 'L', attended: 9, held: 10 },
+    ],
+    '2026ODDSEM': [
+      { subject_code: '26PHY101', subject_name: 'Physics-1', component: 'L', attended: 7, held: 10 },
+    ],
+  };
+
+  const db = {
+    prepare(sql) {
+      const state = { sql: sql.replace(/\s+/g, ' ').trim(), binds: [] };
+      const statement = {
+        bind(...binds) {
+          state.binds = binds;
+          return statement;
+        },
+        async first() {
+          return /^SELECT value FROM settings/i.test(state.sql) ? { value: '0.75' } : null;
+        },
+        async all() {
+          if (/^SELECT semester, MAX\(captured_at\)/i.test(state.sql)) {
+            return {
+              results: [
+                { semester: '2027EVENSEM', captured_at: springAt },
+                { semester: '2026ODDSEM', captured_at: autumnAt },
+              ],
+            };
+          }
+          if (/^SELECT subject_code/i.test(state.sql)) {
+            return { results: rows[state.binds[0]] ?? [] };
+          }
+          return { results: [] };
+        },
+        async run() {
+          return { meta: { changes: 1 } };
+        },
+      };
+      return statement;
+    },
+    async batch(items) {
+      return items.map(() => ({ meta: { changes: 1 } }));
+    },
+  };
+
+  const latest = await readAttendanceSummary({ DB: db });
+  assert.equal(latest.semester, '2027EVENSEM', 'defaults to the newest capture');
+  assert.equal(latest.subjects[0].code, '27PHY101');
+  assert.deepEqual(
+    latest.semesters.map((semester) => semester.code),
+    ['2027EVENSEM', '2026ODDSEM']
+  );
+
+  const autumn = await readAttendanceSummary({ DB: db }, '2026ODDSEM');
+  assert.equal(autumn.semester, '2026ODDSEM');
+  assert.equal(autumn.capturedAt, autumnAt);
+  assert.equal(autumn.subjects[0].code, '26PHY101');
+
+  const missing = await readAttendanceSummary({ DB: db }, '2000ODDSEM');
+  assert.equal(missing.semester, '2027EVENSEM', 'an unknown code falls back to the newest');
 });
 
 test('a week-old snapshot nudges once, not every day', async () => {
